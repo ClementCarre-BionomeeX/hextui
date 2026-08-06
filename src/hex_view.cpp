@@ -1,125 +1,130 @@
 #include "hex_view.h"
 #include "utils.h"
 
-ftxui::Element HexView::formatInspector(size_t index) {
-  // 🛠 Fix: No need to check against model.buffer.data.size()
-  if (index >= model.buffer.file_size) {
-    return text(
-        "Out of bounds"); // Only return this if the cursor is beyond EOF
+#include <cstdint>
+#include <iomanip>
+#include <sstream>
+#include <string>
+
+using namespace ftxui;
+
+namespace {
+
+// Renders one fixed-width integer/float at `index`, or a placeholder when the
+// file does not hold that many more bytes.
+template <typename T> std::string read_as(const Buffer &buffer, size_t index) {
+  T value{};
+  if (!buffer.readAt(index, &value, sizeof(T))) {
+    return "-";
+  }
+  if constexpr (sizeof(T) == 1) {
+    // Avoid std::to_string's character overloads for the 8-bit types.
+    return std::to_string(static_cast<int64_t>(value));
+  } else {
+    return std::to_string(value);
+  }
+}
+
+bool is_printable_ascii(uint8_t byte) { return byte >= 32 && byte <= 126; }
+
+} // namespace
+
+Element HexView::formatInspector(size_t index) {
+  const size_t file_size = model.buffer.fileSize();
+
+  if (file_size == 0) {
+    return window(text("Inspector:") | bold, text("  (empty file)"));
+  }
+  if (index >= file_size) {
+    return window(text("Inspector:") | bold, text("  Out of bounds"));
   }
 
-  uint8_t u8 =
-      model.buffer
-          .data[index - model.buffer.chunk_offset]; // Adjust for chunk offset
-  int8_t i8 = static_cast<int8_t>(u8);
-  uint16_t u16 = 0;
-  int16_t i16 = 0;
-  uint32_t u32 = 0;
-  int32_t i32 = 0;
-  uint64_t u64 = 0;
-  int64_t i64 = 0;
-  float f32 = 0.0f;
-  double f64 = 0.0;
-  char ch = static_cast<char>(u8);
+  uint8_t u8 = 0;
+  if (!model.buffer.byteAt(index, u8)) {
+    return window(text("Inspector:") | bold, text("  (loading)"));
+  }
+
+  // UTF-16 needs the low surrogate too when the first unit is a high one.
   uint16_t cu1 = 0, cu2 = 0;
-  std::memcpy(&cu1, &model.buffer.data[index - model.buffer.chunk_offset], 2);
-
-  bool is_surrogate = (cu1 >= 0xD800 && cu1 <= 0xDBFF);
-  if (is_surrogate && index + 4 <= model.buffer.file_size) {
-    std::memcpy(&cu2, &model.buffer.data[index - model.buffer.chunk_offset + 2],
-                2);
+  std::string utf16_text = "-";
+  if (model.buffer.readAt(index, &cu1, sizeof(cu1))) {
+    const bool is_high_surrogate = (cu1 >= 0xD800 && cu1 <= 0xDBFF);
+    if (is_high_surrogate) {
+      model.buffer.readAt(index + 2, &cu2, sizeof(cu2));
+    }
+    utf16_text = utf16_to_utf8(cu1, cu2);
   }
 
-  if (index + 2 <= model.buffer.file_size) {
-    std::memcpy(&u16, &model.buffer.data[index - model.buffer.chunk_offset], 2);
-    std::memcpy(&i16, &model.buffer.data[index - model.buffer.chunk_offset], 2);
-  }
-  if (index + 4 <= model.buffer.file_size) {
-    std::memcpy(&u32, &model.buffer.data[index - model.buffer.chunk_offset], 4);
-    std::memcpy(&i32, &model.buffer.data[index - model.buffer.chunk_offset], 4);
-    std::memcpy(&f32, &model.buffer.data[index - model.buffer.chunk_offset], 4);
-  }
-  if (index + 8 <= model.buffer.file_size) {
-    std::memcpy(&u64, &model.buffer.data[index - model.buffer.chunk_offset], 8);
-    std::memcpy(&i64, &model.buffer.data[index - model.buffer.chunk_offset], 8);
-    std::memcpy(&f64, &model.buffer.data[index - model.buffer.chunk_offset], 8);
-  }
+  const std::string ascii =
+      is_printable_ascii(u8) ? std::string(1, static_cast<char>(u8)) : ".";
 
-  std::string utf8_char = utf16_to_utf8(cu1, cu2);
   return window(text("Inspector:") | bold,
                 vbox({
                     text("  uint8: " + std::to_string(u8)),
-                    text("   int8: " + std::to_string(i8)),
-                    text(" uint16: " + std::to_string(u16)),
-                    text("  int16: " + std::to_string(i16)),
-                    text(" uint32: " + std::to_string(u32)),
-                    text("  int32: " + std::to_string(i32)),
-                    text(" uint64: " + std::to_string(u64)),
-                    text("  int64: " + std::to_string(i64)),
-                    text("float32: " + std::to_string(f32)),
-                    text("float64: " + std::to_string(f64)),
-                    text("  utf-8: " + std::string(1, ch)),
-                    text(" utf-16: " + utf8_char),
+                    text("   int8: " + read_as<int8_t>(model.buffer, index)),
+                    text(" uint16: " + read_as<uint16_t>(model.buffer, index)),
+                    text("  int16: " + read_as<int16_t>(model.buffer, index)),
+                    text(" uint32: " + read_as<uint32_t>(model.buffer, index)),
+                    text("  int32: " + read_as<int32_t>(model.buffer, index)),
+                    text(" uint64: " + read_as<uint64_t>(model.buffer, index)),
+                    text("  int64: " + read_as<int64_t>(model.buffer, index)),
+                    text("float32: " + read_as<float>(model.buffer, index)),
+                    text("float64: " + read_as<double>(model.buffer, index)),
+                    text("  ascii: " + ascii),
+                    text(" utf-16: " + utf16_text),
                 }));
 }
 
 std::vector<Element> HexView::formatUtf8Row(size_t start, size_t length) {
   std::vector<Element> row;
-  size_t abs_cursor = model.buffer.getAbsoluteCursor();
+  row.reserve(length);
+  const size_t abs_cursor = model.buffer.getAbsoluteCursor();
 
   for (size_t i = 0; i < length; ++i) {
-    size_t abs_pos = start + i;
+    const size_t abs_pos = start + i;
 
-    if (abs_pos < model.buffer.chunk_offset ||
-        abs_pos >= model.buffer.chunk_offset + model.buffer.data.size()) {
+    uint8_t byte = 0;
+    if (!model.buffer.byteAt(abs_pos, byte)) {
       row.push_back(text(".") | color(Color::GrayDark)); // Out-of-bounds
-    } else {
-      uint8_t byte = model.buffer.data[abs_pos - model.buffer.chunk_offset];
-      char display_char =
-          (byte >= 32 && byte <= 126) ? byte : '.'; // Printable ASCII or dot
-      auto char_element =
-          text(std::string(1, display_char)) | color(Color::White);
-
-      // 🛠 Highlight the corresponding UTF-8 character when the cursor is over
-      // it
-      if (abs_pos == abs_cursor) {
-        char_element = char_element | inverted;
-      }
-
-      row.push_back(char_element);
+      continue;
     }
+
+    const char display_char =
+        is_printable_ascii(byte) ? static_cast<char>(byte) : '.';
+    auto char_element = text(std::string(1, display_char)) | color(Color::White);
+    if (abs_pos == abs_cursor) {
+      char_element = char_element | inverted;
+    }
+    row.push_back(char_element);
   }
   return row;
 }
 
 std::vector<Element> HexView::formatHexRow(size_t start, size_t length) {
   std::vector<Element> row;
-  size_t abs_cursor = model.buffer.getAbsoluteCursor();
+  row.reserve(length + length / (model.word_size ? model.word_size : 1) + 1);
+  const size_t abs_cursor = model.buffer.getAbsoluteCursor();
 
   for (size_t i = 0; i < length; ++i) {
-    size_t abs_pos = start + i;
+    const size_t abs_pos = start + i;
 
-    if (abs_pos < model.buffer.chunk_offset ||
-        abs_pos >= model.buffer.chunk_offset + model.buffer.data.size()) {
-      row.push_back(text("  ")); // 🛠 Empty space instead of ".."
+    uint8_t byte = 0;
+    if (!model.buffer.byteAt(abs_pos, byte)) {
+      row.push_back(text("  ")); // Empty space rather than ".."
     } else {
-      size_t local_pos = abs_pos - model.buffer.chunk_offset;
       std::ostringstream oss;
       oss << std::setw(2) << std::setfill('0') << std::hex
-          << (int)model.buffer.data[local_pos];
+          << static_cast<int>(byte);
 
       auto byte_element = text(oss.str());
-
-      // Highlight selected byte
-      if (abs_pos == abs_cursor) {
+      if (abs_pos == abs_cursor) { // Highlight selected byte
         byte_element = byte_element | inverted;
       }
-
       row.push_back(byte_element);
     }
 
     // Add extra space every word_size for readability
-    if ((i + 1) % model.word_size == 0) {
+    if (model.word_size > 0 && (i + 1) % model.word_size == 0) {
       row.push_back(text(" "));
     }
   }
@@ -127,17 +132,19 @@ std::vector<Element> HexView::formatHexRow(size_t start, size_t length) {
 }
 
 std::vector<Element> HexView::generate_content() {
-
   std::vector<Element> rows;
   rows.reserve(model.viewport_size);
+
+  const size_t bytes_per_row = model.columns * model.word_size;
+  if (bytes_per_row == 0) {
+    return rows;
+  }
+
   for (size_t i = model.viewport_offset;
-       i < model.viewport_offset +
-               model.viewport_size * (model.columns * model.word_size);
-       i += (model.columns * model.word_size)) {
-    std::vector<Element> hex_row =
-        formatHexRow(i, (model.columns * model.word_size));
-    std::vector<Element> utf8_row =
-        formatUtf8Row(i, (model.columns * model.word_size));
+       i < model.viewport_offset + model.viewport_size * bytes_per_row;
+       i += bytes_per_row) {
+    std::vector<Element> hex_row = formatHexRow(i, bytes_per_row);
+    std::vector<Element> utf8_row = formatUtf8Row(i, bytes_per_row);
     hex_row.insert(hex_row.end(), utf8_row.begin(),
                    utf8_row.end()); // Merge both rows
     rows.push_back(hbox(hex_row));
@@ -146,18 +153,18 @@ std::vector<Element> HexView::generate_content() {
 }
 
 std::string HexView::generate_infobar() {
+  const size_t file_size = model.buffer.fileSize();
 
-  size_t abs_cursor = model.buffer.getAbsoluteCursor();
-  size_t file_size_display = model.buffer.file_size - 1;
-
-  // 🛠 Status bar elements
   std::ostringstream status;
-  status << abs_cursor << " / " << file_size_display;
+  if (file_size == 0) {
+    status << "empty";
+  } else {
+    status << model.buffer.getAbsoluteCursor() << " / " << (file_size - 1);
+  }
   return status.str();
 }
 
-ftxui::Element HexView::render() {
-
+Element HexView::render() {
   if (model.content_box_.y_max - model.content_box_.y_min <= 0) {
     model.screen.PostEvent(Event::Special("Loading"));
     return vbox({filler(),
@@ -178,24 +185,26 @@ ftxui::Element HexView::render() {
     command_info << model.last_command; // Show last executed command
   }
 
-  size_t viewerwidth = model.columns * model.word_size * 2 +
-                       (model.columns - 1) + 2 +
-                       model.columns * model.word_size + 2;
+  const size_t viewerwidth = model.columns * model.word_size * 2 +
+                             (model.columns - 1) + 2 +
+                             model.columns * model.word_size + 2;
+
   return vbox(Elements{
-      // 🛠 NEW: Top Info Bar with File Name
-      window(text("File:") | bold, {text(model.buffer.filename + " ") | bold |
+      // Top info bar with the file name.
+      window(text("File:") | bold, {text(model.buffer.filename() + " ") | bold |
                                     color(Color::Green) | flex}),
 
       // Main UI
       hbox(Elements{
           window(text("Data:") | bold, vbox(generate_content())) |
-              size(WIDTH, EQUAL, viewerwidth) | reflect(model.content_box_),
+              size(WIDTH, EQUAL, static_cast<int>(viewerwidth)) |
+              reflect(model.content_box_),
           separator(),
           formatInspector(model.buffer.getAbsoluteCursor()) |
               size(WIDTH, GREATER_THAN, 40) | flex,
       }) | flex,
 
-      // Bottom Status Bar
+      // Bottom status bar
       hbox(Elements{
           text(" " + command_info.str() + " ") | color(Color::Yellow),
           filler(),
