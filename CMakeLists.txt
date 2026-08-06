@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(hextui LANGUAGES CXX)
+project(hextui VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
@@ -47,6 +47,8 @@ target_include_directories(hextui_core
 target_link_libraries(hextui_core
   PUBLIC ftxui::screen ftxui::dom ftxui::component Threads::Threads
 )
+# Single source of truth for the version: the project() call above.
+target_compile_definitions(hextui_core PUBLIC HEXTUI_VERSION="${PROJECT_VERSION}")
 target_compile_options(hextui_core PRIVATE
   $<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:-Wall;-Wextra>
   $<$<CXX_COMPILER_ID:MSVC>:/W4>

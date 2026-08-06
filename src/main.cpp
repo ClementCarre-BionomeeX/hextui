@@ -32,13 +32,17 @@ public:
   bool OnEvent(Event event) override { return controller.processEvent(event); }
 };
 
+#ifndef HEXTUI_VERSION
+#define HEXTUI_VERSION "unknown"
+#endif
+
 namespace {
 
 void print_usage(const char *program) {
   std::cout
       << "Usage: " << program << " <binary file>\n"
       << "\n"
-      << "A vim-flavoured terminal hex viewer.\n"
+      << "A vim-flavoured terminal hex viewer. Version " HEXTUI_VERSION ".\n"
       << "\n"
       << "Keys:\n"
       << "  h / l, Left / Right   move one byte\n"
@@ -51,6 +55,10 @@ void print_usage(const char *program) {
       << "  Alt + / Alt -         grow / shrink the word size\n"
       << "  r                     reload the file\n"
       << "  q                     quit\n"
+      << "\n"
+      << "Other options:\n"
+      << "  -h, --help            show this help\n"
+      << "  -V, --version         show the version\n"
       << "\n"
       << "The file is watched: external writes refresh the view.\n";
 }
@@ -66,6 +74,10 @@ int main(int argc, char *argv[]) {
   const std::string arg = argv[1];
   if (arg == "-h" || arg == "--help") {
     print_usage(argv[0]);
+    return 0;
+  }
+  if (arg == "-V" || arg == "--version") {
+    std::cout << "hextui " HEXTUI_VERSION "\n";
     return 0;
   }
 

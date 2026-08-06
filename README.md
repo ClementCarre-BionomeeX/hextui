@@ -28,6 +28,7 @@ cmake --install build            # honours CMAKE_INSTALL_PREFIX
 ```sh
 hextui <binary file>
 hextui --help
+hextui --version
 ```
 
 ## Keys
@@ -61,6 +62,10 @@ ctest --test-dir build --output-on-failure
 ```
 
 Pass `-DHEXTUI_BUILD_TESTS=OFF` to skip building them.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
