@@ -1,5 +1,9 @@
 #include "hex_controller.h"
 
+using namespace ftxui;
+
+HexController::HexController(HexModel &model) : model(model) {}
+
 bool HexController::processEvent(ftxui::Event const &event) {
   bool updated = false;
 
@@ -7,135 +11,122 @@ bool HexController::processEvent(ftxui::Event const &event) {
     return true;
   }
 
-  // 🛠 Handle number prefix (1-9)
-  if (event.is_character() && event.character()[0] >= '0' &&
-      event.character()[0] <= '9') {
+  // Handle number prefix (0-9), vim style: it multiplies the next command.
+  if (event.is_character() && event.character().size() == 1 &&
+      event.character()[0] >= '0' && event.character()[0] <= '9') {
     model.move_count = model.move_count * 10 + (event.character()[0] - '0');
     model.last_command = "";
     return true;
   }
 
-  // 🛠 Default model.move amount (1 if no prefix was set)
-  size_t amount = (model.move_count > 0) ? model.move_count : 1;
+  // Default move amount (1 if no prefix was set).
+  const size_t amount = (model.move_count > 0) ? model.move_count : 1;
   model.move_count = 0; // Reset after execution
 
-  size_t cursor = model.buffer.getAbsoluteCursor();
+  const std::string prefix = (amount > 1 ? std::to_string(amount) : "");
+  const size_t word_size = model.word_size > 0 ? model.word_size : 1;
+  const size_t bytes_per_row = model.columns * word_size;
 
-  // 🛠 model.Movement commands
+  // Movement commands
   if (event == Event::Character('h') || event == Event::ArrowLeft) {
     model.buffer.moveLeft(amount);
-    model.last_command = (amount > 1 ? std::to_string(amount) : "") + "h";
+    model.last_command = prefix + "h";
     updated = true;
   }
   if (event == Event::Character('l') || event == Event::ArrowRight) {
     model.buffer.moveRight(amount);
-    model.last_command = (amount > 1 ? std::to_string(amount) : "") + "l";
+    model.last_command = prefix + "l";
     updated = true;
   }
   if (event == Event::Character('k') || event == Event::ArrowUp) {
-    model.buffer.moveLeft(amount * model.columns * model.word_size);
-    model.last_command = (amount > 1 ? std::to_string(amount) : "") + "k";
+    model.buffer.moveLeft(amount * bytes_per_row);
+    model.last_command = prefix + "k";
     updated = true;
   }
   if (event == Event::Character('j') || event == Event::ArrowDown) {
-    model.buffer.moveRight(amount * model.columns * model.word_size);
-    model.last_command = (amount > 1 ? std::to_string(amount) : "") + "j";
+    model.buffer.moveRight(amount * bytes_per_row);
+    model.last_command = prefix + "j";
     updated = true;
   }
 
-  // 🛠 Implement 'w' (model.Move forward to the next model.word start)
+  // 'w': move forward to the start of the next word.
+  // The cursor is re-read each iteration; using a value captured before the
+  // loop would repeat the same (mis-aligned) distance `amount` times.
   if (event == Event::Character('w')) {
     for (size_t i = 0; i < amount; ++i) {
-      size_t next_word_start =
-          cursor + model.word_size - (cursor % model.word_size);
-      size_t move_distance = next_word_start - cursor;
-      model.buffer.moveRight(move_distance);
+      const size_t cursor = model.buffer.getAbsoluteCursor();
+      model.buffer.moveRight(word_size - (cursor % word_size));
     }
-    model.last_command = (amount > 1 ? std::to_string(amount) : "") + "w";
+    model.last_command = prefix + "w";
     updated = true;
   }
 
-  // 🛠 Implement 'b' (model.Move backward to the previous model.word start)
+  // 'b': move backward to the start of the previous word.
   if (event == Event::Character('b')) {
     for (size_t i = 0; i < amount; ++i) {
-      size_t prev_word_start = (cursor % model.word_size == 0)
-                                   ? cursor - model.word_size
-                                   : cursor - (cursor % model.word_size);
-      size_t move_distance = cursor - prev_word_start;
-      model.buffer.moveLeft(move_distance);
+      const size_t cursor = model.buffer.getAbsoluteCursor();
+      if (cursor == 0) {
+        break;
+      }
+      const size_t offset = cursor % word_size;
+      model.buffer.moveLeft(offset == 0 ? word_size : offset);
     }
-    model.last_command = (amount > 1 ? std::to_string(amount) : "") + "b";
+    model.last_command = prefix + "b";
     updated = true;
   }
 
-  // 🛠 Implement 'e' (model.Move to the end of the current/next model.word)
+  // 'e': move to the end of the current word, or of the next one if the
+  // cursor already sits on a word end.
   if (event == Event::Character('e')) {
     for (size_t i = 0; i < amount; ++i) {
-      size_t current_word_end =
-          cursor - (cursor % model.word_size) + model.word_size - 1;
-      if (cursor % model.word_size ==
-          model.word_size -
-              1) { // If already at end, model.move to next model.word end
-        current_word_end += model.word_size;
-      }
-      size_t move_distance = current_word_end - cursor;
-      model.buffer.moveRight(move_distance);
+      const size_t cursor = model.buffer.getAbsoluteCursor();
+      const size_t offset = cursor % word_size;
+      const size_t to_word_end = word_size - 1 - offset;
+      model.buffer.moveRight(to_word_end == 0 ? word_size : to_word_end);
     }
-    model.last_command = (amount > 1 ? std::to_string(amount) : "") + "e";
+    model.last_command = prefix + "e";
     updated = true;
   }
 
-  auto home = Event::Special({27, 91, 72});
-  if (event == home) {
+  // Event::Home/End cover the common terminals; the raw sequences are kept
+  // for the ones that report the legacy CSI forms.
+  const auto legacy_home = Event::Special({27, 91, 72});
+  if (event == Event::Home || event == legacy_home) {
     model.buffer.goHome();
     model.last_command = "Home";
     updated = true;
   }
 
-  auto end = Event::Special({27, 91, 70});
-  if (event == end) {
+  const auto legacy_end = Event::Special({27, 91, 70});
+  if (event == Event::End || event == legacy_end) {
     model.buffer.goEnd();
     model.last_command = "End";
     updated = true;
   }
 
-  auto altMinus = Event::Special({27, 45});
-  if (event == altMinus) {
-    // handle Alt+"-"
-    if (model.word_size > amount) {
-      model.word_size -= amount;
-    } else {
-      model.word_size = 1;
-    }
-    model.last_command = (amount > 1 ? std::to_string(amount) : "") + "Alt -";
+  const auto alt_minus = Event::Special({27, 45});
+  if (event == alt_minus) { // Alt+"-": shrink the word size
+    model.word_size = (model.word_size > amount) ? model.word_size - amount : 1;
+    model.last_command = prefix + "Alt -";
     updated = true;
   }
 
-  if (event == Event::Character('-')) {
-    // handle plain "-"
-    if (model.columns > amount) {
-
-      model.columns -= amount;
-    } else {
-      model.columns = 1;
-    }
-    model.last_command = (amount > 1 ? std::to_string(amount) : "") + "-";
+  if (event == Event::Character('-')) { // "-": remove columns
+    model.columns = (model.columns > amount) ? model.columns - amount : 1;
+    model.last_command = prefix + "-";
     updated = true;
   }
 
-  auto altPlus = Event::Special({27, 43});
-  if (event == altPlus) {
-
-    // handle Alt+"+"
+  const auto alt_plus = Event::Special({27, 43});
+  if (event == alt_plus) { // Alt+"+": grow the word size
     model.word_size += amount;
-    model.last_command = (amount > 1 ? std::to_string(amount) : "") + "Alt +";
+    model.last_command = prefix + "Alt +";
     updated = true;
   }
 
-  if (event == Event::Character('+')) {
-    // handle plain "+"
+  if (event == Event::Character('+')) { // "+": add columns
     model.columns += amount;
-    model.last_command = (amount > 1 ? std::to_string(amount) : "") + "+";
+    model.last_command = prefix + "+";
     updated = true;
   }
 
@@ -146,12 +137,9 @@ bool HexController::processEvent(ftxui::Event const &event) {
   }
 
   if (event == Event::Character('q')) {
-    // how to quit ??
     model.screen.ExitLoopClosure()();
     return true;
   }
 
   return updated;
 }
-
-HexController::HexController(HexModel &model) : model(model) {}
