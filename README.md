@@ -41,17 +41,46 @@ hextui --version
 | `e` | End of the current word |
 | `Home` / `End` | Start / end of file |
 | `<n>` before a key | Repeat: `12l` moves 12 bytes right |
+| `/` | Search (see below) |
+| `n` / `N` | Next / previous match |
 | `+` / `-` | Add / remove a column |
 | `Alt +` / `Alt -` | Grow / shrink the word size |
+| `c` | Toggle byte-class colouring |
+| `E` | Toggle little / big endian |
+| `?` | Show the key map |
 | `r` | Reload the file |
 | `q` | Quit |
+
+Press `?` in the program for the same list — it and `--help` are generated from
+one table, so neither can go stale.
 
 A "word" is `word_size` bytes wide (4 by default), and a row holds `columns`
 words (4 by default), so the default view is 16 bytes per row.
 
 The right-hand pane inspects the bytes under the cursor as every fixed-width
 integer, float, and character type. Fields that would run past the end of the
-file show `-`.
+file show `-`. `E` switches the whole pane between little- and big-endian.
+
+## Search
+
+`/` opens a query line accepting three forms:
+
+| Query | Matches |
+| --- | --- |
+| `de ad be ef` | Those four bytes. Spaces are optional: `deadbeef` is the same. |
+| `4f ?? 4f` | `??` matches any single byte — how you find a structure whose length field varies, rather than a constant. |
+| `"PNG"` | The bytes of the quoted text. |
+
+Searching covers the whole file, not just the part on screen, and wraps at the
+ends. `n` and `N` step through matches and take a count, so `3n` jumps three
+matches forward. Every match visible on screen is tinted.
+
+## Colours
+
+Bytes are coloured by class, so a file's structure is visible before you read
+any single value: nulls are grey, whitespace green, printable ASCII cyan,
+control bytes magenta, and anything with the high bit set yellow. Press `c` for
+plain white.
 
 ## Tests
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(hextui VERSION 0.1.0 LANGUAGES CXX)
+project(hextui VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
@@ -37,6 +37,9 @@ add_library(hextui_core STATIC
   src/hex_model.cpp
   src/hex_controller.cpp
   src/hex_view.cpp
+  src/inspect.cpp
+  src/keymap.cpp
+  src/search.cpp
   src/utils.cpp
 )
 

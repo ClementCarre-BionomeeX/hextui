@@ -4,11 +4,110 @@ using namespace ftxui;
 
 HexController::HexController(HexModel &model) : model(model) {}
 
+void HexController::runSearch(bool forward, size_t repeat) {
+  if (!model.pattern.valid()) {
+    model.status_message = "no previous search";
+    return;
+  }
+
+  size_t cursor = model.buffer.getAbsoluteCursor();
+  bool found = false;
+
+  for (size_t i = 0; i < repeat; ++i) {
+    size_t hit = 0;
+    const bool ok = forward ? model.buffer.findNext(cursor, model.pattern, hit)
+                            : model.buffer.findPrev(cursor, model.pattern, hit);
+    if (!ok) {
+      found = false;
+      break;
+    }
+    cursor = hit;
+    found = true;
+  }
+
+  if (found) {
+    model.buffer.moveTo(cursor);
+    model.status_message = "";
+  } else {
+    model.status_message = "not found: " + model.pattern.display;
+  }
+}
+
+bool HexController::processSearchInput(ftxui::Event const &event) {
+  if (event == Event::Escape) {
+    model.mode = InputMode::Normal;
+    model.search_input.clear();
+    model.status_message = "";
+    return true;
+  }
+
+  if (event == Event::Return) {
+    const SearchPattern parsed = parse_pattern(model.search_input);
+    model.mode = InputMode::Normal;
+
+    if (!parsed.valid()) {
+      // Keep the previous pattern: a typo should not disable n/N.
+      model.status_message = "bad pattern: " + parsed.error;
+      model.search_input.clear();
+      return true;
+    }
+
+    model.pattern = parsed;
+    model.search_input.clear();
+    model.last_command = "/" + parsed.display;
+
+    // Start from one before the cursor so a match *at* the cursor is found.
+    const size_t cursor = model.buffer.getAbsoluteCursor();
+    size_t hit = 0;
+    const size_t from = cursor > 0 ? cursor - 1 : model.buffer.fileSize();
+    if (model.buffer.findNext(from, model.pattern, hit)) {
+      model.buffer.moveTo(hit);
+      model.status_message = "";
+    } else {
+      model.status_message = "not found: " + model.pattern.display;
+    }
+    return true;
+  }
+
+  if (event == Event::Backspace) {
+    // Drop a whole UTF-8 code point, not a single byte.
+    while (!model.search_input.empty() &&
+           (static_cast<unsigned char>(model.search_input.back()) & 0xC0) ==
+               0x80) {
+      model.search_input.pop_back();
+    }
+    if (!model.search_input.empty()) {
+      model.search_input.pop_back();
+    }
+    return true;
+  }
+
+  if (event.is_character()) {
+    model.search_input += event.character();
+    return true;
+  }
+
+  return true; // Swallow everything else while the query line is open.
+}
+
 bool HexController::processEvent(ftxui::Event const &event) {
   bool updated = false;
 
   if (event == Event::Custom) {
     return true;
+  }
+
+  // The help overlay is modal: it consumes every key until it is dismissed.
+  if (model.show_help) {
+    if (event == Event::Character('?') || event == Event::Escape ||
+        event == Event::Character('q') || event == Event::Return) {
+      model.show_help = false;
+    }
+    return true;
+  }
+
+  if (model.mode == InputMode::Search) {
+    return processSearchInput(event);
   }
 
   // Handle number prefix (0-9), vim style: it multiplies the next command.
@@ -104,6 +203,24 @@ bool HexController::processEvent(ftxui::Event const &event) {
     updated = true;
   }
 
+  // Search
+  if (event == Event::Character('/')) {
+    model.mode = InputMode::Search;
+    model.search_input.clear();
+    model.status_message = "";
+    return true;
+  }
+  if (event == Event::Character('n')) {
+    runSearch(/*forward=*/true, amount);
+    model.last_command = prefix + "n";
+    updated = true;
+  }
+  if (event == Event::Character('N')) {
+    runSearch(/*forward=*/false, amount);
+    model.last_command = prefix + "N";
+    updated = true;
+  }
+
   const auto alt_minus = Event::Special({27, 45});
   if (event == alt_minus) { // Alt+"-": shrink the word size
     model.word_size = (model.word_size > amount) ? model.word_size - amount : 1;
@@ -128,6 +245,25 @@ bool HexController::processEvent(ftxui::Event const &event) {
     model.columns += amount;
     model.last_command = prefix + "+";
     updated = true;
+  }
+
+  if (event == Event::Character('c')) {
+    model.colour_bytes = !model.colour_bytes;
+    model.last_command = "c";
+    updated = true;
+  }
+
+  if (event == Event::Character('E')) {
+    model.endianness = (model.endianness == Endianness::Little)
+                           ? Endianness::Big
+                           : Endianness::Little;
+    model.last_command = "E";
+    updated = true;
+  }
+
+  if (event == Event::Character('?')) {
+    model.show_help = true;
+    return true;
   }
 
   if (event == Event::Character('r')) {

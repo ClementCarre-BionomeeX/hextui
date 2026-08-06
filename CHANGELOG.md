@@ -3,6 +3,44 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-08-06
+
+Reading features. hextui was previously something you could look at a file
+with; this release is about finding things in one.
+
+### Added
+
+- **`?` opens a key map.** A modal overlay listing every binding. It and
+  `--help` render the same table (`src/keymap.h`), so the two cannot drift
+  apart — a test enforces that every key the controller handles appears there.
+- **An address gutter.** Each row is now prefixed with its offset, the one
+  thing every other hex viewer has that hextui did not.
+- **A column ruler.** A header row numbering the byte positions across a row.
+- **Search.** `/` accepts hex bytes (`de ad be ef`), single-byte wildcards
+  (`4f ?? 4f`) or quoted text (`"PNG"`); `n` and `N` walk the matches, taking a
+  count prefix. Searching scans the whole file rather than the resident window,
+  wraps at the ends, and tints every match visible on screen.
+- **Byte-class colouring.** Nulls, whitespace, printable ASCII, control bytes
+  and high bytes each get a colour, so the structure of a file is visible
+  before you read a value. On by default; `c` toggles it.
+- **An endianness toggle.** `E` switches the inspector between little- and
+  big-endian. Every multi-byte field was previously decoded native-endian,
+  which silently meant little-endian, so every big-endian format — PNG, JPEG,
+  and effectively every network protocol — was being reported incorrectly.
+- **Continuous integration.** GCC and Clang on Linux, Clang on macOS, plus
+  AddressSanitizer/UBSan and ThreadSanitizer jobs.
+- The status bar shows the cursor offset in hex as well as decimal.
+
+### Changed
+
+- The file watcher uses inotify on Linux instead of polling, so external
+  writes appear immediately rather than up to 500 ms later. The poll remains
+  as a fallback on other platforms and as a safety net when a watch is lost to
+  a rename. Quitting stays instant via an eventfd.
+- Byte-order handling moved out of the view into `src/inspect.h`, where it is
+  decided arithmetically rather than by reinterpreting memory — the decoders
+  now give the same answers on a big-endian host.
+
 ## [0.1.0] - 2026-08-06
 
 First versioned release. Everything before this point was untagged.

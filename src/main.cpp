@@ -10,6 +10,7 @@
 #include "hex_controller.h"
 #include "hex_model.h"
 #include "hex_view.h"
+#include "keymap.h"
 
 using namespace ftxui;
 
@@ -44,21 +45,15 @@ void print_usage(const char *program) {
       << "\n"
       << "A vim-flavoured terminal hex viewer. Version " HEXTUI_VERSION ".\n"
       << "\n"
-      << "Keys:\n"
-      << "  h / l, Left / Right   move one byte\n"
-      << "  j / k, Down / Up      move one row\n"
-      << "  w / b                 next / previous word start\n"
-      << "  e                     end of word\n"
-      << "  Home / End            start / end of file\n"
-      << "  <n><key>              repeat: 12l moves 12 bytes right\n"
-      << "  + / -                 add / remove a column\n"
-      << "  Alt + / Alt -         grow / shrink the word size\n"
-      << "  r                     reload the file\n"
-      << "  q                     quit\n"
+      // Same table the `?` overlay draws, so the two cannot drift apart.
+      << keymap_to_text()
       << "\n"
-      << "Other options:\n"
+      << "Options:\n"
       << "  -h, --help            show this help\n"
       << "  -V, --version         show the version\n"
+      << "\n"
+      << "Search accepts hex bytes (de ad be ef), wildcards (4f ?? 4f), or\n"
+      << "quoted text (\"PNG\").\n"
       << "\n"
       << "The file is watched: external writes refresh the view.\n";
 }
