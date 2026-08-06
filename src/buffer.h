@@ -66,6 +66,14 @@ public:
   std::vector<size_t> matchesInWindow(size_t start, size_t length,
                                       const SearchPattern &pattern) const;
 
+  // Reads straight from the file, regardless of what is resident. For export
+  // and for one-off inspection; it touches the disk, so not per frame.
+  std::vector<uint8_t> readRange(size_t start, size_t length) const;
+
+  // Copies whatever of [start, start+length) is currently resident into `dst`,
+  // returning how many bytes were written. Cheap enough to call per row.
+  size_t copyFromWindow(size_t start, size_t length, uint8_t *dst) const;
+
 private:
   size_t whichChunkAreWeLocked(size_t position) const;
   void loadChunkLocked(size_t chunk);

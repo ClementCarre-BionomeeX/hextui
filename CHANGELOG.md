@@ -3,6 +3,51 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-08-06
+
+More reading. Editing is still deliberately absent: nothing here modifies the
+file you opened.
+
+### Added
+
+- **A `:` command line.** `:120` and `:0x1f4` jump to an offset, `:$` goes to
+  the last byte, `:set columns=8` and `:set words=4` change the layout,
+  `:w <file>` writes bytes out, `:copy <format>` puts them on the clipboard,
+  and `:q` quits. Search landed in 0.2.0 without its counterpart — being handed
+  an offset from a spec and having no way to go there.
+- **The rest of the vim vocabulary.** `g` and `G` for the ends of the file,
+  `<n>G` for an absolute offset, `Ctrl-D`/`Ctrl-U` for half a screen,
+  `Ctrl-F`/`Ctrl-B` (and PageUp/PageDown) for a whole one, and `zz`/`zt`/`zb`
+  to place the cursor row in the viewport.
+- **File-format detection.** The leading bytes are matched against ~40
+  signatures and the result is named in the title bar. ELF additionally reports
+  its word size and byte order, which is precisely what tells you how to set
+  the inspector.
+- **An entropy ribbon**, toggled with `%`. One reading per row, measured over a
+  256-byte window rather than the row itself — a 16-byte sample can hold at
+  most 4 bits, so per-row readings put text and random data in the same bucket.
+  Padding reads flat, text mid, compressed and encrypted data high.
+- **Selection and export.** `v` anchors a range that every existing motion
+  extends; `y` copies it, `Y` cycles the format, and `:w` carves it to a file.
+  Formats are plain hex, a C array, a Python `bytes` literal, and base64.
+  Copying uses OSC 52, so it works over ssh.
+- **More inspector rows**: float16, LEB128 with its width, Unix / Windows
+  FILETIME / DOS timestamps, and GUIDs in the Microsoft mixed-endian layout.
+  Timestamps outside 1970-2100 print `-`, because most bytes are not dates and
+  saying so is more useful than printing year 47000.
+- **A number-base toggle** on `B`: decimal, hex, binary, octal. Negative values
+  keep their sign in every base rather than appearing as a two's-complement
+  blob.
+
+### Changed
+
+- Rows past the end of the file no longer print a gutter offset.
+- A pending count prefix survives events the controller does not recognise — a
+  resize or a refresh used to discard a half-typed `20` silently.
+- Page scrolling derives the screen height from the reflected box instead of a
+  value only the renderer sets, so it no longer depends on a frame having been
+  drawn first.
+
 ## [0.2.0] - 2026-08-06
 
 Reading features. hextui was previously something you could look at a file

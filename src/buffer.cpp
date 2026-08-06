@@ -413,6 +413,51 @@ std::vector<size_t> Buffer::matchesInWindow(size_t start, size_t length,
   return found;
 }
 
+std::vector<uint8_t> Buffer::readRange(size_t start, size_t length) const {
+  std::vector<uint8_t> out;
+
+  const size_t size = fileSize();
+  if (start >= size || length == 0) {
+    return out;
+  }
+  const size_t want = std::min(length, size - start);
+
+  std::ifstream file(filename_, std::ios::binary);
+  if (!file) {
+    return out;
+  }
+  file.seekg(static_cast<std::streamoff>(start));
+  if (!file) {
+    return out;
+  }
+
+  out.resize(want);
+  file.read(reinterpret_cast<char *>(out.data()),
+            static_cast<std::streamsize>(want));
+  out.resize(static_cast<size_t>(file.gcount()));
+  return out;
+}
+
+size_t Buffer::copyFromWindow(size_t start, size_t length, uint8_t *dst) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (dst == nullptr || length == 0 || start < chunk_offset_) {
+    return 0;
+  }
+  if (start >= file_size_) {
+    return 0;
+  }
+
+  const size_t local = start - chunk_offset_;
+  if (local >= data_.size()) {
+    return 0;
+  }
+
+  const size_t available =
+      std::min({length, data_.size() - local, file_size_ - start});
+  std::memcpy(dst, data_.data() + local, available);
+  return available;
+}
+
 // --------------------------------------------------------------------------
 // Watching
 // --------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(hextui VERSION 0.2.0 LANGUAGES CXX)
+project(hextui VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
@@ -34,11 +34,16 @@ FetchContent_MakeAvailable(ftxui)
 # Core logic, shared between the executable and the tests.
 add_library(hextui_core STATIC
   src/buffer.cpp
+  src/clipboard.cpp
+  src/entropy.cpp
+  src/excmd.cpp
+  src/export.cpp
   src/hex_model.cpp
   src/hex_controller.cpp
   src/hex_view.cpp
   src/inspect.cpp
   src/keymap.cpp
+  src/magic.cpp
   src/search.cpp
   src/utils.cpp
 )

@@ -5,7 +5,11 @@ add_executable(hextui_tests
   test_buffer_search.cpp
   test_search.cpp
   test_inspect.cpp
+  test_inspect_extra.cpp
   test_keymap.cpp
+  test_magic.cpp
+  test_export.cpp
+  test_excmd.cpp
 )
 
 target_link_libraries(hextui_tests PRIVATE hextui_core)

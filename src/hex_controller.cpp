@@ -1,8 +1,17 @@
 #include "hex_controller.h"
+#include "clipboard.h"
+#include "excmd.h"
+
+#include <algorithm>
+#include <fstream>
 
 using namespace ftxui;
 
 HexController::HexController(HexModel &model) : model(model) {}
+
+// --------------------------------------------------------------------------
+// Search
+// --------------------------------------------------------------------------
 
 void HexController::runSearch(bool forward, size_t repeat) {
   if (!model.pattern.valid()) {
@@ -90,10 +99,236 @@ bool HexController::processSearchInput(ftxui::Event const &event) {
   return true; // Swallow everything else while the query line is open.
 }
 
+// --------------------------------------------------------------------------
+// Selection and export
+// --------------------------------------------------------------------------
+
+std::vector<uint8_t> HexController::currentBytes() const {
+  size_t begin = 0, end = 0;
+  if (!model.selectionRange(begin, end)) {
+    begin = model.buffer.getAbsoluteCursor();
+    end = begin;
+  }
+  return model.buffer.readRange(begin, end - begin + 1);
+}
+
+void HexController::yankSelection() {
+  const std::vector<uint8_t> bytes = currentBytes();
+  if (bytes.empty()) {
+    model.status_message = "nothing to copy";
+    return;
+  }
+
+  const std::string payload = format_bytes(bytes, model.export_format);
+  std::string error;
+  if (copy_to_clipboard(payload, error)) {
+    model.status_message = "copied " + std::to_string(bytes.size()) +
+                           " bytes as " +
+                           export_format_name(model.export_format);
+    model.selecting = false;
+  } else {
+    model.status_message = error;
+  }
+}
+
+void HexController::writeSelection(const std::string &path) {
+  const std::vector<uint8_t> bytes = currentBytes();
+  if (bytes.empty()) {
+    model.status_message = "nothing to write";
+    return;
+  }
+
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (!out) {
+    model.status_message = "cannot open " + path;
+    return;
+  }
+  out.write(reinterpret_cast<const char *>(bytes.data()),
+            static_cast<std::streamsize>(bytes.size()));
+  if (!out) {
+    model.status_message = "write failed: " + path;
+    return;
+  }
+
+  model.status_message =
+      "wrote " + std::to_string(bytes.size()) + " bytes to " + path;
+  model.selecting = false;
+}
+
+// --------------------------------------------------------------------------
+// The `:` command line
+// --------------------------------------------------------------------------
+
+void HexController::runExCommand(const std::string &line) {
+  const ExCommand cmd = parse_ex(line);
+
+  switch (cmd.kind) {
+  case ExKind::Error:
+    model.status_message = cmd.error;
+    return;
+
+  case ExKind::Quit:
+    model.screen.ExitLoopClosure()();
+    return;
+
+  case ExKind::Help:
+    model.show_help = true;
+    return;
+
+  case ExKind::Goto: {
+    const size_t size = model.buffer.fileSize();
+    if (size == 0) {
+      model.status_message = "empty file";
+      return;
+    }
+    if (cmd.offset >= size) {
+      model.status_message = "offset past end of file";
+      return;
+    }
+    model.buffer.moveTo(cmd.offset);
+    model.status_message = "";
+    return;
+  }
+
+  case ExKind::GotoEnd:
+    model.buffer.goEnd();
+    model.status_message = "";
+    return;
+
+  case ExKind::Write:
+    writeSelection(cmd.argument);
+    return;
+
+  case ExKind::Copy: {
+    if (!cmd.argument.empty()) {
+      ExportFormat format = model.export_format;
+      if (!parse_export_format(cmd.argument, format)) {
+        model.status_message = "unknown format: " + cmd.argument +
+                               " (hex, c, python, base64)";
+        return;
+      }
+      model.export_format = format;
+    }
+    yankSelection();
+    return;
+  }
+
+  case ExKind::Set: {
+    long value = 0;
+    try {
+      value = std::stol(cmd.value);
+    } catch (const std::exception &) {
+      model.status_message = "not a number: " + cmd.value;
+      return;
+    }
+    if (value < 1) {
+      model.status_message = cmd.name + " must be at least 1";
+      return;
+    }
+
+    if (cmd.name == "columns" || cmd.name == "cols") {
+      model.columns = static_cast<size_t>(value);
+    } else if (cmd.name == "words" || cmd.name == "wordsize") {
+      model.word_size = static_cast<size_t>(value);
+    } else {
+      model.status_message = "unknown option: " + cmd.name;
+      return;
+    }
+    model.status_message = "";
+    return;
+  }
+  }
+}
+
+bool HexController::processCommandInput(ftxui::Event const &event) {
+  if (event == Event::Escape) {
+    model.mode = InputMode::Normal;
+    model.command_input.clear();
+    model.status_message = "";
+    return true;
+  }
+
+  if (event == Event::Return) {
+    const std::string line = model.command_input;
+    model.mode = InputMode::Normal;
+    model.command_input.clear();
+    model.last_command = ":" + line;
+    runExCommand(line);
+    return true;
+  }
+
+  if (event == Event::Backspace) {
+    while (!model.command_input.empty() &&
+           (static_cast<unsigned char>(model.command_input.back()) & 0xC0) ==
+               0x80) {
+      model.command_input.pop_back();
+    }
+    if (!model.command_input.empty()) {
+      model.command_input.pop_back();
+    }
+    return true;
+  }
+
+  if (event.is_character()) {
+    model.command_input += event.character();
+    return true;
+  }
+
+  return true;
+}
+
+// --------------------------------------------------------------------------
+// Viewport placement
+// --------------------------------------------------------------------------
+
+void HexController::placeCursorRow(char where) {
+  const size_t bytes_per_row = model.bytesPerRow();
+  if (bytes_per_row == 0) {
+    return;
+  }
+
+  const size_t cursor_row = model.buffer.getAbsoluteCursor() / bytes_per_row;
+  size_t top_row = cursor_row;
+
+  if (where == 'z') {
+    const size_t half = model.rowsPerScreen() / 2;
+    top_row = (cursor_row > half) ? cursor_row - half : 0;
+  } else if (where == 'b') {
+    const size_t rows = model.rowsPerScreen();
+    const size_t span = rows > 0 ? rows - 1 : 0;
+    top_row = (cursor_row > span) ? cursor_row - span : 0;
+  }
+
+  model.scrollTo(top_row * bytes_per_row);
+}
+
+void HexController::scrollRows(bool down, size_t rows) {
+  // Never scroll by nothing: if the viewport has not been measured yet, one
+  // row is a far better answer than standing still.
+  const size_t bytes = std::max<size_t>(rows, 1) * model.bytesPerRow();
+  if (down) {
+    model.buffer.moveRight(bytes);
+  } else {
+    model.buffer.moveLeft(bytes);
+  }
+}
+
+// --------------------------------------------------------------------------
+// Dispatch
+// --------------------------------------------------------------------------
+
 bool HexController::processEvent(ftxui::Event const &event) {
   bool updated = false;
 
   if (event == Event::Custom) {
+    return true;
+  }
+
+  // The view posts this from its very first frame, before the layout is known
+  // and therefore before the viewport size exists. Claiming the event forces
+  // the immediate redraw that computes it -- otherwise the first keystroke is
+  // handled against a viewport of zero and scrolls nowhere.
+  if (event == Event::Special("Loading")) {
     return true;
   }
 
@@ -109,6 +344,21 @@ bool HexController::processEvent(ftxui::Event const &event) {
   if (model.mode == InputMode::Search) {
     return processSearchInput(event);
   }
+  if (model.mode == InputMode::Command) {
+    return processCommandInput(event);
+  }
+
+  // `z` waits for the second key of zz / zt / zb.
+  if (model.pending_z) {
+    model.pending_z = false;
+    if (event == Event::Character('z') || event == Event::Character('t') ||
+        event == Event::Character('b')) {
+      placeCursorRow(event.character()[0]);
+      model.last_command = std::string("z") + event.character()[0];
+      return true;
+    }
+    return true; // Any other key cancels the prefix.
+  }
 
   // Handle number prefix (0-9), vim style: it multiplies the next command.
   if (event.is_character() && event.character().size() == 1 &&
@@ -118,9 +368,12 @@ bool HexController::processEvent(ftxui::Event const &event) {
     return true;
   }
 
-  // Default move amount (1 if no prefix was set).
-  const size_t amount = (model.move_count > 0) ? model.move_count : 1;
-  model.move_count = 0; // Reset after execution
+  // Default move amount (1 if no prefix was set). The count is *not* cleared
+  // here: an event this function does not recognise -- a resize, a refresh,
+  // the watcher firing -- would otherwise silently discard a half-typed
+  // prefix. It is cleared at the bottom, only once something consumed it.
+  const size_t count = model.move_count;
+  const size_t amount = (count > 0) ? count : 1;
 
   const std::string prefix = (amount > 1 ? std::to_string(amount) : "");
   const size_t word_size = model.word_size > 0 ? model.word_size : 1;
@@ -187,6 +440,56 @@ bool HexController::processEvent(ftxui::Event const &event) {
     updated = true;
   }
 
+  // 'g' goes to the start; a count makes it an absolute offset, as does 'G'
+  // with a count -- 500G is the vim way of saying "go to 500".
+  if (event == Event::Character('g')) {
+    if (count > 0) {
+      model.buffer.moveTo(count);
+      model.last_command = prefix + "g";
+    } else {
+      model.buffer.goHome();
+      model.last_command = "g";
+    }
+    updated = true;
+  }
+  if (event == Event::Character('G')) {
+    if (count > 0) {
+      model.buffer.moveTo(count);
+      model.last_command = prefix + "G";
+    } else {
+      model.buffer.goEnd();
+      model.last_command = "G";
+    }
+    updated = true;
+  }
+
+  if (event == Event::Character('z')) {
+    model.pending_z = true;
+    return true;
+  }
+
+  // Page and half-page scrolls.
+  if (event == Event::CtrlD) {
+    scrollRows(true, model.rowsPerScreen() / 2);
+    model.last_command = "^D";
+    updated = true;
+  }
+  if (event == Event::CtrlU) {
+    scrollRows(false, model.rowsPerScreen() / 2);
+    model.last_command = "^U";
+    updated = true;
+  }
+  if (event == Event::CtrlF || event == Event::PageDown) {
+    scrollRows(true, model.rowsPerScreen());
+    model.last_command = "^F";
+    updated = true;
+  }
+  if (event == Event::CtrlB || event == Event::PageUp) {
+    scrollRows(false, model.rowsPerScreen());
+    model.last_command = "^B";
+    updated = true;
+  }
+
   // Event::Home/End cover the common terminals; the raw sequences are kept
   // for the ones that report the legacy CSI forms.
   const auto legacy_home = Event::Special({27, 91, 72});
@@ -203,11 +506,19 @@ bool HexController::processEvent(ftxui::Event const &event) {
     updated = true;
   }
 
-  // Search
+  // Search and the command line.
   if (event == Event::Character('/')) {
     model.mode = InputMode::Search;
     model.search_input.clear();
     model.status_message = "";
+    model.move_count = 0;
+    return true;
+  }
+  if (event == Event::Character(':')) {
+    model.mode = InputMode::Command;
+    model.command_input.clear();
+    model.status_message = "";
+    model.move_count = 0;
     return true;
   }
   if (event == Event::Character('n')) {
@@ -218,6 +529,27 @@ bool HexController::processEvent(ftxui::Event const &event) {
   if (event == Event::Character('N')) {
     runSearch(/*forward=*/false, amount);
     model.last_command = prefix + "N";
+    updated = true;
+  }
+
+  // Selection.
+  if (event == Event::Character('v')) {
+    model.selecting = !model.selecting;
+    model.selection_anchor = model.buffer.getAbsoluteCursor();
+    model.last_command = "v";
+    model.status_message = model.selecting ? "" : "selection cleared";
+    updated = true;
+  }
+  if (event == Event::Character('y')) {
+    yankSelection();
+    model.last_command = "y";
+    updated = true;
+  }
+  if (event == Event::Character('Y')) {
+    model.export_format = next_export_format(model.export_format);
+    model.status_message =
+        std::string("copy format: ") + export_format_name(model.export_format);
+    model.last_command = "Y";
     updated = true;
   }
 
@@ -253,11 +585,23 @@ bool HexController::processEvent(ftxui::Event const &event) {
     updated = true;
   }
 
+  if (event == Event::Character('%')) {
+    model.show_entropy = !model.show_entropy;
+    model.last_command = "%";
+    updated = true;
+  }
+
   if (event == Event::Character('E')) {
     model.endianness = (model.endianness == Endianness::Little)
                            ? Endianness::Big
                            : Endianness::Little;
     model.last_command = "E";
+    updated = true;
+  }
+
+  if (event == Event::Character('B')) {
+    model.number_base = next_number_base(model.number_base);
+    model.last_command = "B";
     updated = true;
   }
 
@@ -277,5 +621,8 @@ bool HexController::processEvent(ftxui::Event const &event) {
     return true;
   }
 
+  if (updated) {
+    model.move_count = 0; // Consumed.
+  }
   return updated;
 }

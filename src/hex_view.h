@@ -2,6 +2,7 @@
 
 #include "hex_model.h"
 
+#include <cstdint>
 #include <ftxui/dom/elements.hpp>
 #include <string>
 #include <vector>
@@ -16,9 +17,15 @@ private:
   size_t match_base_ = 0;
 
   bool isMatch(size_t abs_pos) const;
+  bool isSelected(size_t abs_pos) const;
+
+  // Applies colour, selection, match and cursor styling, least specific first.
+  ftxui::Element decorateByte(ftxui::Element element, uint8_t byte,
+                              size_t abs_pos) const;
 
   ftxui::Element formatInspector(size_t index);
   ftxui::Element formatRuler();
+  ftxui::Element entropyCell(size_t row_start, size_t length);
   ftxui::Element helpOverlay();
   ftxui::Element statusLine();
   std::vector<ftxui::Element> formatUtf8Row(size_t start, size_t length);
