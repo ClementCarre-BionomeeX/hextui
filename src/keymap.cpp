@@ -124,6 +124,7 @@ std::string manpage(const std::string &version) {
       << "hextui \\- a vim-flavoured hex viewer for the terminal\n"
       << ".SH SYNOPSIS\n"
       << ".B hextui\n"
+      << "[\\fB\\-k\\fR \\fIschema.ksy\\fR]\n"
       << ".I file\n"
       << "[\\fIfile-to-compare-against\\fR]\n"
       << ".br\n"
@@ -147,6 +148,10 @@ std::string manpage(const std::string &version) {
       << "reads standard input. A pipe cannot be seeked, so the data is\n"
       << "spooled to a temporary file first and removed on exit.\n"
       << ".SH OPTIONS\n"
+      << ".TP\n.BR \\-k \" \\fIfile\\fR, \" \\-\\-ksy \" \\fIfile\\fR\n"
+      << "Apply a Kaitai Struct schema, overriding the built-in parsers and\n"
+      << "the search path. hextui refuses to start if the schema does not fit\n"
+      << "the file, rather than falling back silently.\n"
       << ".TP\n.BR \\-h \", \" \\-\\-help\nShow a summary of the keys.\n"
       << ".TP\n.BR \\-V \", \" \\-\\-version\nShow the version.\n"
       << ".TP\n.B \\-\\-man\nWrite this manual page to standard output.\n";

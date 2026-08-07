@@ -3,6 +3,53 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-08-07
+
+The first release where CI actually ran. It found two things immediately,
+both of them real.
+
+### Fixed
+
+- **hextui did not compile with clang.** `YamlNode` held its map entries in a
+  `std::vector<std::pair<std::string, YamlNode>>`, which instantiates
+  `std::pair` over `YamlNode` while `YamlNode` is still incomplete. The
+  standard guarantees `std::vector` tolerates an incomplete element type and
+  makes no such promise for `std::pair`; GCC accepted it anyway and clang
+  rejected it, correctly. Map entries are now nodes that carry their own key,
+  which is the case the standard does guarantee.
+
+  Every release from 0.5.0 on was Linux/GCC-only as a result, and nothing said
+  so, because the build matrix had never run.
+- **The AddressSanitizer job could not start.** Its dependency cache key was
+  built from the matrix value `address,undefined`, and `actions/cache` rejects
+  a key containing a comma. The matrix now carries a separate identifier for
+  the key.
+
+## [1.1.0] - 2026-08-07
+
+### Added
+
+- **`-k` / `--ksy <file>` applies a Kaitai schema from the command line.**
+  `:ksy` already did this at runtime and matching schemas were found by file
+  extension, but neither helps when the file is named `dump.bin` and you know
+  perfectly well what it is. The schema overrides both the built-in parsers and
+  the search path, and the structure pane opens on it.
+
+  A schema given this way is a stated intention, so hextui **refuses to start**
+  if it cannot be read or describes nothing in the file, naming the reason —
+  falling back to the built-in guess would silently give you a different answer
+  from the one you asked for.
+
+### Changed
+
+- Argument parsing moved out of `main()` into `src/cli.cpp`, where it is
+  covered by tests. Options may now appear on either side of the file names,
+  `--` ends option parsing, and `-k` followed by another flag is refused as a
+  forgotten argument rather than read as a schema called `--version`. A lone
+  `-` is still the standard-input file rather than a malformed option.
+- Running with no arguments still prints the usage and exits 1; `--help`,
+  `--version` and `--man` still exit 0.
+
 ## [1.0.0] - 2026-08-07
 
 The reading tool is finished, and says so.

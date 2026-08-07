@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 
+#include "cli.h"
 #include "hex_controller.h"
 #include "hex_model.h"
 #include "hex_view.h"
@@ -39,6 +40,16 @@ public:
   // came down a pipe and the path is a temporary spool.
   void setDisplayName(const std::string &name) { model.display_name = name; }
 
+  // Applies a Kaitai schema, overriding whatever was detected. Throws with
+  // the reason if it cannot be read or describes nothing in this file.
+  void applySchema(const std::string &path) {
+    std::string error;
+    if (!model.applyKsyFile(path, error)) {
+      throw std::runtime_error(error);
+    }
+    model.side_pane = SidePane::Structure;
+  }
+
   void run() { model.screen.Loop(shared_from_this()); }
 
   // FTXUI >= 6 renders through OnRender(); Render() is non-virtual there.
@@ -55,7 +66,8 @@ namespace {
 
 void print_usage(const char *program) {
   std::cout
-      << "Usage: " << program << " <binary file> [file to compare against]\n"
+      << "Usage: " << program
+      << " [options] <binary file> [file to compare against]\n"
       << "\n"
       << "A vim-flavoured terminal hex viewer. Version " HEXTUI_VERSION ".\n"
       << "\n"
@@ -63,8 +75,15 @@ void print_usage(const char *program) {
       << keymap_to_text()
       << "\n"
       << "Options:\n"
+      << "  -k, --ksy <file>      apply a Kaitai Struct schema to the file\n"
       << "  -h, --help            show this help\n"
       << "  -V, --version         show the version\n"
+      << "      --man             write the manual page to standard output\n"
+      << "\n"
+      << "A schema given with --ksy overrides the built-in parsers and the\n"
+      << "search path, and hextui refuses to start if it does not fit the\n"
+      << "file -- you asked for that schema, so a silent fallback would be\n"
+      << "the wrong answer.\n"
       << "\n"
       << "Search accepts hex bytes (de ad be ef), wildcards (4f ?? 4f), or\n"
       << "quoted text (\"PNG\").\n"
@@ -78,36 +97,39 @@ void print_usage(const char *program) {
 } // namespace
 
 int main(int argc, char *argv[]) {
-  if (argc < 2) {
-    print_usage(argv[0]);
+  const Options options = parse_arguments(argc, argv);
+
+  if (options.failed && !options.error.empty()) {
+    std::cerr << "hextui: " << options.error << "\n"
+              << "Try 'hextui --help'.\n";
     return 1;
   }
 
-  const std::string arg = argv[1];
-  if (arg == "-h" || arg == "--help") {
+  switch (options.action) {
+  case Options::Action::Help:
     print_usage(argv[0]);
-    return 0;
-  }
-  if (arg == "-V" || arg == "--version") {
+    // No arguments at all is a usage error; --help is not.
+    return options.failed ? 1 : 0;
+  case Options::Action::Version:
     std::cout << "hextui " HEXTUI_VERSION "\n";
     return 0;
-  }
-
-  if (arg == "--man") {
+  case Options::Action::Man:
     // Generated from the same key table as --help and `?`, so the manual
     // cannot describe a binding the program does not have.
     std::cout << manpage(HEXTUI_VERSION);
     return 0;
+  case Options::Action::Run:
+    break;
   }
 
   try {
     // A pipe cannot be seeked, so `-` is spooled to a temporary file first.
     // The spool has to outlive the viewer: it owns the file being read.
     SpooledInput spool;
-    std::string path = arg;
-    std::string display = arg;
+    std::string path = options.file;
+    std::string display = options.file;
 
-    if (arg == "-") {
+    if (options.file == "-") {
       std::string error;
       if (!spool.capture(std::cin, error)) {
         std::cerr << "hextui: " << error << "\n";
@@ -124,8 +146,14 @@ int main(int argc, char *argv[]) {
     auto screen = ScreenInteractive::Fullscreen();
     auto viewer = std::make_shared<HexViewer>(path, screen);
     viewer->setDisplayName(display);
-    if (argc > 2) {
-      viewer->compareWith(argv[2]);
+    if (!options.compare.empty()) {
+      viewer->compareWith(options.compare);
+    }
+    if (!options.ksy.empty()) {
+      // A schema given on the command line was asked for explicitly, so
+      // failing to apply it is a startup error rather than something to
+      // shrug off and open the file anyway.
+      viewer->applySchema(options.ksy);
     }
     viewer->run();
   } catch (const std::exception &e) {
