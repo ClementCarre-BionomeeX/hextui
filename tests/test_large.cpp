@@ -118,9 +118,21 @@ TEST(searching_a_huge_file_finds_a_match_past_four_gigabytes) {
     const SearchPattern pattern = parse_pattern("\"END!\"");
     CHECK(pattern.valid());
 
+    // Started near the end on purpose. Scanning all 5 GiB would prove the same
+    // thing and take minutes under a sanitizer; every offset in play here is
+    // already past 4 GiB, which is what the arithmetic has to survive.
+    const size_t from = static_cast<size_t>(kSize) - (1u << 20);
+    CHECK(from > 0xFFFFFFFFull);
+
     size_t hit = 0;
-    CHECK(buffer.findNext(0, pattern, hit));
+    CHECK(buffer.findNext(from, pattern, hit));
     CHECK_EQ(hit, static_cast<size_t>(kSize) - 4);
+
+    // And backwards from the very end, which is where a reverse scan would
+    // underflow if it were computing with 32 bits.
+    size_t back = 0;
+    CHECK(buffer.findPrev(static_cast<size_t>(kSize) - 1, pattern, back));
+    CHECK_EQ(back, static_cast<size_t>(kSize) - 4);
   }
 
   std::filesystem::remove(path, code);
