@@ -1,7 +1,11 @@
 #include "hex_view.h"
+#include "entropy.h"
+#include "keymap.h"
 #include "utils.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -10,24 +14,203 @@ using namespace ftxui;
 
 namespace {
 
-// Renders one fixed-width integer/float at `index`, or a placeholder when the
-// file does not hold that many more bytes.
-template <typename T> std::string read_as(const Buffer &buffer, size_t index) {
-  T value{};
-  if (!buffer.readAt(index, &value, sizeof(T))) {
-    return "-";
-  }
-  if constexpr (sizeof(T) == 1) {
-    // Avoid std::to_string's character overloads for the 8-bit types.
-    return std::to_string(static_cast<int64_t>(value));
-  } else {
-    return std::to_string(value);
-  }
+constexpr size_t kGutterDigits = 8; // 32-bit offsets, zero padded.
+
+std::string to_hex(size_t value, int width) {
+  std::ostringstream oss;
+  oss << std::setw(width) << std::setfill('0') << std::hex << value;
+  return oss.str();
 }
 
 bool is_printable_ascii(uint8_t byte) { return byte >= 32 && byte <= 126; }
 
+// Colour scheme borrowed from hexyl: once you have seen it, the structure of a
+// file is visible before you read a single value.
+Color byte_colour(uint8_t byte) {
+  if (byte == 0x00) {
+    return Color::GrayDark; // Padding and holes.
+  }
+  if (byte == 0x20 || (byte >= 0x09 && byte <= 0x0D)) {
+    return Color::Green; // Whitespace.
+  }
+  if (byte >= 0x21 && byte <= 0x7E) {
+    return Color::Cyan; // Printable ASCII.
+  }
+  if (byte < 0x20 || byte == 0x7F) {
+    return Color::Magenta; // Control bytes.
+  }
+  return Color::Yellow; // Anything with the high bit set.
+}
+
+// Each of these renders one inspector row, or a placeholder when the file does
+// not hold enough bytes at `index` for that width.
+std::string show_unsigned(const Buffer &buffer, size_t index, size_t width,
+                          Endianness order, NumberBase base) {
+  unsigned char raw[8];
+  if (width > sizeof(raw) || !buffer.readAt(index, raw, width)) {
+    return "-";
+  }
+  return format_unsigned(load_unsigned(raw, width, order), base);
+}
+
+std::string show_signed(const Buffer &buffer, size_t index, size_t width,
+                        Endianness order, NumberBase base) {
+  unsigned char raw[8];
+  if (width > sizeof(raw) || !buffer.readAt(index, raw, width)) {
+    return "-";
+  }
+  return format_signed(load_signed(raw, width, order), base);
+}
+
+std::string show_float(const Buffer &buffer, size_t index, Endianness order) {
+  unsigned char raw[4];
+  if (!buffer.readAt(index, raw, sizeof(raw))) {
+    return "-";
+  }
+  return std::to_string(load_float(raw, order));
+}
+
+std::string show_double(const Buffer &buffer, size_t index, Endianness order) {
+  unsigned char raw[8];
+  if (!buffer.readAt(index, raw, sizeof(raw))) {
+    return "-";
+  }
+  return std::to_string(load_double(raw, order));
+}
+
+std::string show_half(const Buffer &buffer, size_t index, Endianness order) {
+  unsigned char raw[2];
+  if (!buffer.readAt(index, raw, sizeof(raw))) {
+    return "-";
+  }
+  return std::to_string(load_float16(raw, order));
+}
+
+std::string show_guid(const Buffer &buffer, size_t index, Endianness order) {
+  unsigned char raw[16];
+  if (!buffer.readAt(index, raw, sizeof(raw))) {
+    return "-";
+  }
+  return format_guid(raw, order);
+}
+
+std::string show_leb128(const Buffer &buffer, size_t index) {
+  unsigned char raw[10];
+  size_t available = 0;
+  // LEB128 is variable width, so take whatever is there up to the maximum.
+  for (size_t n = sizeof(raw); n > 0; --n) {
+    if (buffer.readAt(index, raw, n)) {
+      available = n;
+      break;
+    }
+  }
+  if (available == 0) {
+    return "-";
+  }
+
+  uint64_t value = 0;
+  size_t used = 0;
+  if (!decode_leb128(raw, available, value, used)) {
+    return "-";
+  }
+  return std::to_string(value) + " (" + std::to_string(used) + "B)";
+}
+
+std::string show_time(const std::string &formatted) {
+  return formatted.empty() ? "-" : formatted;
+}
+
+bool read_u16(const Buffer &buffer, size_t index, Endianness order,
+              uint16_t &out) {
+  unsigned char raw[2];
+  if (!buffer.readAt(index, raw, sizeof(raw))) {
+    return false;
+  }
+  out = static_cast<uint16_t>(load_unsigned(raw, sizeof(raw), order));
+  return true;
+}
+
+// Eight levels of block, so a column of these reads as a bar chart.
+const char *entropy_glyph(double level) {
+  static const char *kBlocks[] = {" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"};
+  int index = static_cast<int>(level * 8.0 + 0.5);
+  index = std::clamp(index, 0, 8);
+  return kBlocks[index];
+}
+
+Color entropy_colour(double level) {
+  if (level >= 0.90) {
+    return Color::Red; // Compressed or encrypted.
+  }
+  if (level >= 0.65) {
+    return Color::Yellow;
+  }
+  if (level >= 0.30) {
+    return Color::Green; // Text-ish.
+  }
+  return Color::GrayDark; // Padding.
+}
+
 } // namespace
+
+bool HexView::isMatch(size_t abs_pos) const {
+  if (abs_pos < match_base_) {
+    return false;
+  }
+  const size_t i = abs_pos - match_base_;
+  return i < match_mask_.size() && match_mask_[i];
+}
+
+bool HexView::isSelected(size_t abs_pos) const {
+  size_t begin = 0, end = 0;
+  if (!model.selectionRange(begin, end)) {
+    return false;
+  }
+  return abs_pos >= begin && abs_pos <= end;
+}
+
+bool HexView::isDifferent(size_t abs_pos) const {
+  if (abs_pos < match_base_) {
+    return false;
+  }
+  const size_t i = abs_pos - match_base_;
+  return i < diff_mask_.size() && diff_mask_[i];
+}
+
+bool HexView::isInCursorField(size_t abs_pos) const {
+  return field_end_ > field_begin_ && abs_pos >= field_begin_ &&
+         abs_pos < field_end_;
+}
+
+Element HexView::decorateByte(Element element, uint8_t byte,
+                              size_t abs_pos) const {
+  element = element | color(model.colour_bytes ? byte_colour(byte)
+                                               : Color::White);
+  // Least specific first, so the more urgent styling wins the pixel: the
+  // enclosing field, then a difference, then the selection, then a search
+  // match, and the cursor last of all.
+  if (isInCursorField(abs_pos)) {
+    element = element | underlined;
+  }
+  // An annotated range is dim-tinted: present enough to see the extent of what
+  // you wrote down, quiet enough not to fight the search and diff colours.
+  if (model.noteAt(abs_pos) != nullptr) {
+    element = element | bgcolor(Color::Purple);
+  }
+  if (isDifferent(abs_pos)) {
+    element = element | bgcolor(Color::Red) | color(Color::White);
+  }
+  if (isSelected(abs_pos)) {
+    element = element | bgcolor(Color::Blue) | color(Color::White);
+  }
+  if (isMatch(abs_pos)) {
+    element = element | bgcolor(Color::YellowLight) | color(Color::Black);
+  }
+  if (abs_pos == model.buffer.getAbsoluteCursor()) {
+    element = element | inverted;
+  }
+  return element;
+}
 
 Element HexView::formatInspector(size_t index) {
   const size_t file_size = model.buffer.fileSize();
@@ -44,13 +227,16 @@ Element HexView::formatInspector(size_t index) {
     return window(text("Inspector:") | bold, text("  (loading)"));
   }
 
+  const Endianness order = model.endianness;
+  const NumberBase base = model.number_base;
+
   // UTF-16 needs the low surrogate too when the first unit is a high one.
   uint16_t cu1 = 0, cu2 = 0;
   std::string utf16_text = "-";
-  if (model.buffer.readAt(index, &cu1, sizeof(cu1))) {
+  if (read_u16(model.buffer, index, order, cu1)) {
     const bool is_high_surrogate = (cu1 >= 0xD800 && cu1 <= 0xDBFF);
     if (is_high_surrogate) {
-      model.buffer.readAt(index + 2, &cu2, sizeof(cu2));
+      read_u16(model.buffer, index + 2, order, cu2);
     }
     utf16_text = utf16_to_utf8(cu1, cu2);
   }
@@ -58,52 +244,228 @@ Element HexView::formatInspector(size_t index) {
   const std::string ascii =
       is_printable_ascii(u8) ? std::string(1, static_cast<char>(u8)) : ".";
 
-  return window(text("Inspector:") | bold,
-                vbox({
-                    text("  uint8: " + std::to_string(u8)),
-                    text("   int8: " + read_as<int8_t>(model.buffer, index)),
-                    text(" uint16: " + read_as<uint16_t>(model.buffer, index)),
-                    text("  int16: " + read_as<int16_t>(model.buffer, index)),
-                    text(" uint32: " + read_as<uint32_t>(model.buffer, index)),
-                    text("  int32: " + read_as<int32_t>(model.buffer, index)),
-                    text(" uint64: " + read_as<uint64_t>(model.buffer, index)),
-                    text("  int64: " + read_as<int64_t>(model.buffer, index)),
-                    text("float32: " + read_as<float>(model.buffer, index)),
-                    text("float64: " + read_as<double>(model.buffer, index)),
-                    text("  ascii: " + ascii),
-                    text(" utf-16: " + utf16_text),
-                }));
+  // Timestamps: a uint32 that looks like noise is very often a date.
+  std::string unix_time = "-", file_time = "-", dos_time = "-";
+  unsigned char wide[8];
+  if (model.buffer.readAt(index, wide, 4)) {
+    const uint32_t v = static_cast<uint32_t>(load_unsigned(wide, 4, order));
+    unix_time = show_time(format_unix_time(static_cast<int64_t>(v)));
+    dos_time = show_time(format_dos_time(v));
+  }
+  if (model.buffer.readAt(index, wide, 8)) {
+    file_time = show_time(format_filetime(load_unsigned(wide, 8, order)));
+  }
+
+  const std::string order_label =
+      (order == Endianness::Little) ? "LE" : "BE";
+
+  Elements rows = {
+          text("   uint8: " + format_unsigned(u8, base)),
+          text("    int8: " + show_signed(model.buffer, index, 1, order, base)),
+          text("  uint16: " + show_unsigned(model.buffer, index, 2, order, base)),
+          text("   int16: " + show_signed(model.buffer, index, 2, order, base)),
+          text("  uint32: " + show_unsigned(model.buffer, index, 4, order, base)),
+          text("   int32: " + show_signed(model.buffer, index, 4, order, base)),
+          text("  uint64: " + show_unsigned(model.buffer, index, 8, order, base)),
+          text("   int64: " + show_signed(model.buffer, index, 8, order, base)),
+          separator(),
+          text(" float16: " + show_half(model.buffer, index, order)),
+          text(" float32: " + show_float(model.buffer, index, order)),
+          text(" float64: " + show_double(model.buffer, index, order)),
+          text("  leb128: " + show_leb128(model.buffer, index)),
+          separator(),
+          text("    unix: " + unix_time),
+          text("filetime: " + file_time),
+          text(" dostime: " + dos_time),
+          separator(),
+          text("    guid: " + show_guid(model.buffer, index, order)),
+          text("   ascii: " + ascii),
+          text("  utf-16: " + utf16_text),
+  };
+
+  if (model.diffing()) {
+    rows.push_back(separator());
+    rows.push_back(diffRow(index));
+  }
+
+  return window(
+      hbox({text("Inspector:") | bold, filler(),
+            text(order_label + " " + number_base_name(base)) |
+                color(Color::Yellow)}),
+      vbox(rows));
+}
+
+// The byte the other file holds here, when there is one to compare against.
+Element HexView::diffRow(size_t index) {
+  uint8_t theirs = 0;
+  const size_t got = model.diff_other.read(index, &theirs, 1);
+  if (got == 0) {
+    return text("   other: (past the end of that file)") | color(Color::Red);
+  }
+
+  uint8_t mine = 0;
+  const bool same = model.buffer.byteAt(index, mine) && mine == theirs;
+  const std::string shown =
+      to_hex(theirs, 2) +
+      (is_printable_ascii(theirs)
+           ? std::string(" '") + static_cast<char>(theirs) + "'"
+           : "");
+  return text("   other: " + shown) |
+         color(same ? Color::Green : Color::Red);
+}
+
+Element HexView::formatStructure(size_t index) {
+  if (model.structure.empty()) {
+    return window(text("Structure:") | bold,
+                  vbox({text("  no parser recognised this file"),
+                        text("  (PNG, JPEG, GIF, ELF, ZIP, RIFF, BMP)") | dim,
+                        text(""), text("  s returns to the inspector") | dim}));
+  }
+
+  const Field *current = field_at(model.structure, index);
+
+  // Scroll the list so the field under the cursor stays visible: a PNG with a
+  // hundred chunks would otherwise show only the first screenful for ever.
+  const auto &fields = model.structure.fields;
+  size_t current_row = 0;
+  for (size_t i = 0; i < fields.size(); ++i) {
+    if (&fields[i] == current) {
+      current_row = i;
+      break;
+    }
+  }
+
+  const int height = model.content_box_.y_max - model.content_box_.y_min;
+  const size_t visible =
+      height > 4 ? static_cast<size_t>(height - 4) : size_t{16};
+  size_t first = 0;
+  if (current_row >= visible / 2) {
+    first = current_row - visible / 2;
+  }
+  if (first + visible > fields.size()) {
+    first = (fields.size() > visible) ? fields.size() - visible : 0;
+  }
+
+  Elements lines;
+  for (size_t i = first; i < fields.size() && i < first + visible; ++i) {
+    const Field &field = fields[i];
+
+    std::string label(static_cast<size_t>(field.depth) * 2, ' ');
+    label += field.name;
+    if (!field.value.empty()) {
+      label += ": " + field.value;
+    }
+
+    Elements parts = {
+        text(to_hex(field.offset, 6)) | color(Color::GrayDark),
+        text(" "),
+        text(label),
+    };
+
+    // A checksum field says whether it agrees with the bytes it covers.
+    const ChecksumCheck *check = model.checkAt(field.offset);
+    if (check != nullptr) {
+      parts.push_back(
+          check->ok()
+              ? text(" ✓") | color(Color::Green) | bold
+              : text(" ✗ computed " + to_hex(check->computed, 8)) |
+                    color(Color::Red) | bold);
+    }
+
+    Element line = hbox(parts);
+    if (&field == current) {
+      line = line | inverted;
+    } else if (field.depth == 0) {
+      line = line | bold;
+    }
+    lines.push_back(line);
+  }
+
+  if (!model.structure.note.empty()) {
+    lines.push_back(separator());
+    lines.push_back(text(" " + model.structure.note) | color(Color::Yellow));
+  }
+
+  return window(hbox({text("Structure:") | bold, filler(),
+                      text(model.structure.format) | color(Color::Yellow)}),
+                vbox(lines));
+}
+
+Element HexView::minimapCell(size_t row_index) {
+  if (row_index >= model.minimap.size()) {
+    return text(" ");
+  }
+  const MinimapCell &cell = model.minimap[row_index];
+  if (cell.blank) {
+    return text(" ");
+  }
+
+  // The stretch of the file currently on screen is marked, so the map doubles
+  // as a scrollbar.
+  const size_t visible_begin = model.viewport_offset;
+  const size_t visible_end =
+      visible_begin + model.viewport_size * model.bytesPerRow();
+  const bool on_screen = cell.offset < visible_end &&
+                         cell.offset + cell.length > visible_begin;
+
+  const size_t cursor = model.buffer.getAbsoluteCursor();
+  const bool has_cursor =
+      cursor >= cell.offset && cursor < cell.offset + cell.length;
+
+  Element element =
+      text(entropy_glyph(cell.entropy)) | color(entropy_colour(cell.entropy));
+  if (on_screen) {
+    element = element | bgcolor(Color::GrayDark);
+  }
+  if (has_cursor) {
+    element = element | inverted;
+  }
+  return element;
+}
+
+Element HexView::formatRuler() {
+  const size_t bytes_per_row = model.bytesPerRow();
+  const size_t word_size = model.word_size > 0 ? model.word_size : 1;
+
+  Elements row;
+  row.push_back(text(std::string(kGutterDigits, ' ')) | dim);
+  row.push_back(text(" "));
+
+  for (size_t i = 0; i < bytes_per_row; ++i) {
+    row.push_back(text(to_hex(i % 256, 2)) | dim);
+    if ((i + 1) % word_size == 0) {
+      row.push_back(text(" "));
+    }
+  }
+  return hbox(row);
 }
 
 std::vector<Element> HexView::formatUtf8Row(size_t start, size_t length) {
   std::vector<Element> row;
   row.reserve(length);
-  const size_t abs_cursor = model.buffer.getAbsoluteCursor();
 
   for (size_t i = 0; i < length; ++i) {
     const size_t abs_pos = start + i;
 
     uint8_t byte = 0;
     if (!model.buffer.byteAt(abs_pos, byte)) {
-      row.push_back(text(".") | color(Color::GrayDark)); // Out-of-bounds
+      row.push_back(text(" ")); // Past EOF: blank rather than a false dot.
       continue;
     }
 
     const char display_char =
         is_printable_ascii(byte) ? static_cast<char>(byte) : '.';
-    auto char_element = text(std::string(1, display_char)) | color(Color::White);
-    if (abs_pos == abs_cursor) {
-      char_element = char_element | inverted;
-    }
-    row.push_back(char_element);
+    row.push_back(
+        decorateByte(text(std::string(1, display_char)), byte, abs_pos));
   }
   return row;
 }
 
 std::vector<Element> HexView::formatHexRow(size_t start, size_t length) {
+  const size_t word_size = model.word_size > 0 ? model.word_size : 1;
+
   std::vector<Element> row;
-  row.reserve(length + length / (model.word_size ? model.word_size : 1) + 1);
-  const size_t abs_cursor = model.buffer.getAbsoluteCursor();
+  row.reserve(length + length / word_size + 1);
 
   for (size_t i = 0; i < length; ++i) {
     const size_t abs_pos = start + i;
@@ -112,42 +474,154 @@ std::vector<Element> HexView::formatHexRow(size_t start, size_t length) {
     if (!model.buffer.byteAt(abs_pos, byte)) {
       row.push_back(text("  ")); // Empty space rather than ".."
     } else {
-      std::ostringstream oss;
-      oss << std::setw(2) << std::setfill('0') << std::hex
-          << static_cast<int>(byte);
-
-      auto byte_element = text(oss.str());
-      if (abs_pos == abs_cursor) { // Highlight selected byte
-        byte_element = byte_element | inverted;
-      }
-      row.push_back(byte_element);
+      row.push_back(decorateByte(text(to_hex(byte, 2)), byte, abs_pos));
     }
 
     // Add extra space every word_size for readability
-    if (model.word_size > 0 && (i + 1) % model.word_size == 0) {
+    if ((i + 1) % word_size == 0) {
       row.push_back(text(" "));
     }
   }
   return row;
 }
 
+Element HexView::entropyCell(size_t row_start, size_t length) {
+  // Measured over a window starting at the row, not over the row itself: a
+  // 16-byte sample can hold at most 4 bits of entropy, so per-row readings
+  // would squash text and random data into the same glyph. 256 bytes is
+  // enough for the distinction to appear.
+  constexpr size_t kWindow = 256;
+  (void)length;
+
+  uint8_t scratch[kWindow];
+  const size_t got = model.buffer.copyFromWindow(row_start, kWindow, scratch);
+  if (got < 8) {
+    return text(" "); // Too little data to say anything honest.
+  }
+
+  const double level = shannon_entropy(scratch, got);
+  return text(entropy_glyph(level)) | color(entropy_colour(level));
+}
+
 std::vector<Element> HexView::generate_content() {
   std::vector<Element> rows;
-  rows.reserve(model.viewport_size);
+  rows.reserve(model.viewport_size + 1);
 
-  const size_t bytes_per_row = model.columns * model.word_size;
+  const size_t bytes_per_row = model.bytesPerRow();
   if (bytes_per_row == 0) {
     return rows;
   }
 
-  for (size_t i = model.viewport_offset;
-       i < model.viewport_offset + model.viewport_size * bytes_per_row;
-       i += bytes_per_row) {
+  const size_t visible = model.viewport_size * bytes_per_row;
+  const size_t file_size = model.buffer.fileSize();
+
+  // Rebuild the match mask for exactly what is about to be drawn.
+  match_base_ = model.viewport_offset;
+  match_mask_.assign(visible, false);
+  if (model.pattern.valid()) {
+    const size_t width = model.pattern.size();
+    for (size_t hit :
+         model.buffer.matchesInWindow(match_base_, visible, model.pattern)) {
+      for (size_t i = 0; i < width; ++i) {
+        const size_t pos = hit + i;
+        if (pos >= match_base_ && pos - match_base_ < match_mask_.size()) {
+          match_mask_[pos - match_base_] = true;
+        }
+      }
+    }
+  }
+
+  // And the diff mask, from one read of each file rather than one per byte.
+  diff_mask_.assign(model.diffing() ? visible : 0, false);
+  if (model.diffing()) {
+    std::vector<uint8_t> mine(visible, 0), theirs(visible, 0);
+    const size_t got_mine =
+        model.diff_self.read(match_base_, mine.data(), visible);
+    const size_t got_theirs =
+        model.diff_other.read(match_base_, theirs.data(), visible);
+    for (size_t i = 0; i < visible; ++i) {
+      const bool have_mine = i < got_mine;
+      const bool have_theirs = i < got_theirs;
+      if (!have_mine && !have_theirs) {
+        break; // Past the end of both: nothing to disagree about.
+      }
+      diff_mask_[i] =
+          (have_mine != have_theirs) || (mine[i] != theirs[i]);
+    }
+  }
+
+  // The field the cursor sits in, underlined across the whole row.
+  field_begin_ = field_end_ = 0;
+  if (!model.structure.empty()) {
+    const Field *field =
+        field_at(model.structure, model.buffer.getAbsoluteCursor());
+    if (field != nullptr) {
+      field_begin_ = field->offset;
+      field_end_ = field->offset + field->length;
+    }
+  }
+
+  const bool show_marks = !model.marks.all().empty();
+
+  {
+    Elements header;
+    if (model.show_minimap) {
+      header.push_back(text(" "));
+      header.push_back(text(" "));
+    }
+    if (model.show_entropy) {
+      header.push_back(text(" ") | dim);
+      header.push_back(text(" "));
+    }
+    if (show_marks) {
+      header.push_back(text(" "));
+    }
+    header.push_back(formatRuler());
+    rows.push_back(hbox(header));
+  }
+
+  size_t row_index = 0;
+  for (size_t i = model.viewport_offset; i < model.viewport_offset + visible;
+       i += bytes_per_row, ++row_index) {
+    Elements row;
+
+    if (model.show_minimap) {
+      row.push_back(minimapCell(row_index));
+      row.push_back(text(" "));
+    }
+
+    if (model.show_entropy) {
+      row.push_back(entropyCell(i, bytes_per_row));
+      row.push_back(text(" "));
+    }
+
+    // A mark anywhere in this row shows its letter beside the offset.
+    if (show_marks) {
+      char letter = 0;
+      for (size_t k = 0; k < bytes_per_row && letter == 0; ++k) {
+        letter = model.marks.at(i + k);
+      }
+      row.push_back(letter != 0
+                        ? text(std::string(1, letter)) | color(Color::Magenta) |
+                              bold
+                        : text(" "));
+    }
+
+    // Rows entirely past EOF get a blank gutter: an offset that does not
+    // exist in the file should not be printed as though it does.
+    if (i < file_size) {
+      row.push_back(text(to_hex(i, kGutterDigits)) | color(Color::GrayDark));
+    } else {
+      row.push_back(text(std::string(kGutterDigits, ' ')));
+    }
+    row.push_back(text(" "));
+
     std::vector<Element> hex_row = formatHexRow(i, bytes_per_row);
     std::vector<Element> utf8_row = formatUtf8Row(i, bytes_per_row);
-    hex_row.insert(hex_row.end(), utf8_row.begin(),
-                   utf8_row.end()); // Merge both rows
-    rows.push_back(hbox(hex_row));
+    row.insert(row.end(), hex_row.begin(), hex_row.end());
+    row.insert(row.end(), utf8_row.begin(), utf8_row.end());
+
+    rows.push_back(hbox(row));
   }
   return rows;
 }
@@ -158,10 +632,220 @@ std::string HexView::generate_infobar() {
   std::ostringstream status;
   if (file_size == 0) {
     status << "empty";
-  } else {
-    status << model.buffer.getAbsoluteCursor() << " / " << (file_size - 1);
+    return status.str();
   }
+
+  size_t begin = 0, end = 0;
+  if (model.selectionRange(begin, end)) {
+    status << "sel " << (end - begin + 1) << "B  ";
+  }
+
+  const size_t cursor = model.buffer.getAbsoluteCursor();
+  status << "0x" << to_hex(cursor, 0) << "  " << cursor << " / "
+         << (file_size - 1);
   return status.str();
+}
+
+Element HexView::helpOverlay() {
+  const size_t width = keymap_key_width();
+
+  Elements lines;
+  for (const auto &section : keymap()) {
+    if (!lines.empty()) {
+      lines.push_back(text(""));
+    }
+    lines.push_back(text(section.title) | bold | color(Color::Yellow));
+    for (const auto &binding : section.bindings) {
+      lines.push_back(
+          hbox({text("  " + binding.keys +
+                     std::string(width - binding.keys.size() + 2, ' ')) |
+                    color(Color::Cyan),
+                text(binding.description)}));
+    }
+  }
+  lines.push_back(text(""));
+  lines.push_back(text("  ? or Esc to close") | dim);
+
+  return window(text(" Keys ") | bold, vbox(lines)) | clear_under | center;
+}
+
+Element HexView::marksOverlay() {
+  Elements lines;
+
+  lines.push_back(text("Marks") | bold | color(Color::Yellow));
+  if (model.marks.all().empty()) {
+    lines.push_back(text("  none set -- ma sets mark a, 'a jumps to it") | dim);
+  } else {
+    for (const auto &entry : model.marks.all()) {
+      lines.push_back(hbox({
+          text(std::string("  ") + entry.first + "  ") | color(Color::Cyan),
+          text("0x" + to_hex(entry.second, 8) + "  " +
+               std::to_string(entry.second)),
+      }));
+    }
+  }
+
+  lines.push_back(text(""));
+  lines.push_back(text("Jump list") | bold | color(Color::Yellow));
+  const auto &jumps = model.jumps.entries();
+  if (jumps.empty()) {
+    lines.push_back(text("  empty") | dim);
+  } else {
+    for (size_t i = 0; i < jumps.size(); ++i) {
+      // The marker shows where Ctrl-O and Tab would move from.
+      const bool here = (i == model.jumps.position());
+      lines.push_back(
+          hbox({text(here ? "  > " : "    ") | color(Color::Green),
+                text("0x" + to_hex(jumps[i], 8) + "  " +
+                     std::to_string(jumps[i]))}));
+    }
+  }
+
+  lines.push_back(text(""));
+  lines.push_back(text("Notes") | bold | color(Color::Yellow));
+  if (model.notes.empty()) {
+    lines.push_back(text("  none -- :note <text> annotates the selection") |
+                    dim);
+  } else {
+    for (const Note &note : model.notes) {
+      lines.push_back(hbox({
+          text("  " + to_hex(note.begin, 6) + "-" + to_hex(note.end, 6) + "  ") |
+              color(Color::Cyan),
+          text(note.text),
+      }));
+    }
+    if (!model.sidecar_path.empty()) {
+      lines.push_back(text("  saved in " + model.sidecar_path) | dim);
+    }
+  }
+
+  lines.push_back(text(""));
+  lines.push_back(text("  Esc to close") | dim);
+  return window(text(" Marks and notes ") | bold, vbox(lines)) | clear_under |
+         center;
+}
+
+Element HexView::verifyOverlay() {
+  Elements lines;
+
+  if (model.checksums.empty()) {
+    lines.push_back(
+        text("  nothing here carries a checksum hextui can recompute") | dim);
+    lines.push_back(text(""));
+    lines.push_back(
+        text("  PNG chunk CRCs and stored ZIP entries are checkable;") | dim);
+    lines.push_back(
+        text("  a deflated entry would have to be inflated first.") | dim);
+  } else {
+    for (const ChecksumCheck &check : model.checksums) {
+      const bool ok = check.ok();
+      lines.push_back(hbox({
+          text(ok ? "  ok   " : "  FAIL ") |
+              color(ok ? Color::Green : Color::Red) | bold,
+          text(to_hex(check.offset, 6) + "  ") | color(Color::GrayDark),
+          text(check.name + "  "),
+          text("stored " + to_hex(check.stored, 8)) |
+              color(ok ? Color::GrayLight : Color::Red),
+          text(ok ? "" : "  computed " + to_hex(check.computed, 8)) |
+              color(Color::Yellow),
+      }));
+    }
+    lines.push_back(text(""));
+    lines.push_back(text("  " + checksum_summary(model.checksums)) | bold);
+  }
+
+  lines.push_back(text(""));
+  lines.push_back(text("  Esc to close") | dim);
+  return window(text(" Checksums ") | bold, vbox(lines)) | clear_under | center;
+}
+
+Element HexView::hashOverlay() {
+  const Digests &d = model.digests;
+
+  Elements lines = {
+      hbox({text("  scope   ") | color(Color::Cyan), text(model.digest_scope)}),
+      hbox({text("  bytes   ") | color(Color::Cyan),
+            text(std::to_string(d.bytes))}),
+      text(""),
+      hbox({text("  crc32   ") | color(Color::Cyan), text(d.crc32)}),
+      hbox({text("  md5     ") | color(Color::Cyan), text(d.md5)}),
+      hbox({text("  sha1    ") | color(Color::Cyan), text(d.sha1)}),
+      hbox({text("  sha256  ") | color(Color::Cyan), text(d.sha256)}),
+      text(""),
+      text("  # or Esc to close") | dim,
+  };
+
+  return window(text(" Digests ") | bold, vbox(lines)) | clear_under | center;
+}
+
+Element HexView::statusLine() {
+  if (model.mode == InputMode::Search || model.mode == InputMode::Command) {
+    const bool searching = (model.mode == InputMode::Search);
+    const std::string sigil = searching ? " /" : " :";
+    const std::string &buffer_text =
+        searching ? model.search_input : model.command_input;
+    const std::string hint =
+        searching ? " hex bytes, or \"text\" " : " :0x1f4  :w out.bin  :q ";
+
+    return hbox({
+               text(sigil) | color(Color::Yellow) | bold,
+               text(buffer_text),
+               text("_") | blink,
+               filler(),
+               text(hint) | dim,
+           }) |
+           size(HEIGHT, EQUAL, 1) | border;
+  }
+
+  std::ostringstream command_info;
+  if (model.move_count > 0) {
+    command_info << model.move_count; // Display number prefix if active
+  }
+  if (!model.last_command.empty()) {
+    command_info << model.last_command; // Show last executed command
+  }
+
+  Elements parts;
+  parts.push_back(text(" " + command_info.str() + " ") | color(Color::Yellow));
+
+  if (model.pending_mark) {
+    parts.push_back(text("m…") | color(Color::Magenta) | bold);
+  } else if (model.pending_jump) {
+    parts.push_back(text("'…") | color(Color::Magenta) | bold);
+  } else if (!model.status_message.empty()) {
+    parts.push_back(text(model.status_message) | color(Color::Red) | bold);
+  } else if (model.selecting) {
+    parts.push_back(text("VISUAL") | color(Color::Blue) | bold);
+  } else if (model.noteAt(model.buffer.getAbsoluteCursor()) != nullptr) {
+    // What you wrote about this byte outranks what the format says it is.
+    parts.push_back(
+        text("note: " + model.noteAt(model.buffer.getAbsoluteCursor())->text) |
+        color(Color::Magenta));
+  } else if (!model.structure.empty()) {
+    // The field under the cursor, which is the whole point of having parsed
+    // the file: it answers "what am I looking at" without a second pane.
+    const std::string path =
+        field_path(model.structure, model.buffer.getAbsoluteCursor());
+    if (!path.empty()) {
+      parts.push_back(text(path) | color(Color::GrayLight));
+    }
+  } else if (model.pattern.valid()) {
+    parts.push_back(text("/" + model.pattern.display) | color(Color::GrayLight));
+  }
+
+  parts.push_back(filler());
+
+  if (model.diffing()) {
+    const size_t differing = count_differences(
+        model.diff_self, model.diff_other, model.viewport_offset,
+        model.viewport_size * model.bytesPerRow());
+    parts.push_back(text(" " + std::to_string(differing) + " diff ") |
+                    color(differing > 0 ? Color::Red : Color::Green));
+  }
+  parts.push_back(text("?:help ") | dim);
+  parts.push_back(text(" " + generate_infobar() + " ") | color(Color::Cyan));
+
+  return hbox(parts) | size(HEIGHT, EQUAL, 1) | border;
 }
 
 Element HexView::render() {
@@ -177,22 +861,45 @@ Element HexView::render() {
 
   model.adjustViewport();
 
-  std::ostringstream command_info;
-  if (model.move_count > 0) {
-    command_info << model.move_count; // Display number prefix if active
-  }
-  if (!model.last_command.empty()) {
-    command_info << model.last_command; // Show last executed command
+  if (model.show_minimap) {
+    model.refreshMinimap(model.viewport_size);
   }
 
-  const size_t viewerwidth = model.columns * model.word_size * 2 +
-                             (model.columns - 1) + 2 +
-                             model.columns * model.word_size + 2;
+  const size_t bytes = model.bytesPerRow();
+  size_t viewerwidth =
+      kGutterDigits + 1 + bytes * 2 + model.columns + bytes + 2;
+  if (model.show_entropy) {
+    viewerwidth += 2;
+  }
+  if (model.show_minimap) {
+    viewerwidth += 2;
+  }
+  if (!model.marks.all().empty()) {
+    viewerwidth += 1;
+  }
 
-  return vbox(Elements{
-      // Top info bar with the file name.
-      window(text("File:") | bold, {text(model.buffer.filename() + " ") | bold |
-                                    color(Color::Green) | flex}),
+  Elements title;
+  title.push_back(text((model.display_name.empty() ? model.buffer.filename()
+                                                   : model.display_name) +
+                       " ") |
+                  bold | color(Color::Green));
+  if (!model.format_name.empty()) {
+    title.push_back(text("· " + model.format_name) | color(Color::Yellow));
+  }
+  if (model.diffing()) {
+    title.push_back(text("  vs " + model.other->filename()) |
+                    color(Color::Red));
+  }
+  title.push_back(filler());
+
+  const size_t cursor = model.buffer.getAbsoluteCursor();
+  Element side = (model.side_pane == SidePane::Structure)
+                     ? formatStructure(cursor)
+                     : formatInspector(cursor);
+
+  Element main = vbox(Elements{
+      // Top info bar with the file name and what we think it is.
+      window(text("File:") | bold, hbox(title)),
 
       // Main UI
       hbox(Elements{
@@ -200,16 +907,23 @@ Element HexView::render() {
               size(WIDTH, EQUAL, static_cast<int>(viewerwidth)) |
               reflect(model.content_box_),
           separator(),
-          formatInspector(model.buffer.getAbsoluteCursor()) |
-              size(WIDTH, GREATER_THAN, 40) | flex,
+          side | size(WIDTH, GREATER_THAN, 40) | flex,
       }) | flex,
 
-      // Bottom status bar
-      hbox(Elements{
-          text(" " + command_info.str() + " ") | color(Color::Yellow),
-          filler(),
-          text(" " + generate_infobar() + " ") | color(Color::Cyan),
-      }) | size(HEIGHT, EQUAL, 1) |
-          border,
+      statusLine(),
   });
+
+  switch (model.overlay) {
+  case Overlay::Help:
+    return dbox({main, helpOverlay()});
+  case Overlay::Marks:
+    return dbox({main, marksOverlay()});
+  case Overlay::Hashes:
+    return dbox({main, hashOverlay()});
+  case Overlay::Verify:
+    return dbox({main, verifyOverlay()});
+  case Overlay::None:
+    break;
+  }
+  return main;
 }

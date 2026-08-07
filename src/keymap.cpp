@@ -1,0 +1,209 @@
+#include "keymap.h"
+
+#include <algorithm>
+#include <sstream>
+
+const std::vector<KeySection> &keymap() {
+  static const std::vector<KeySection> sections = {
+      {"Movement",
+       {
+           {"h l, Left Right", "move one byte"},
+           {"j k, Down Up", "move one row"},
+           {"w b", "next / previous word start"},
+           {"e", "end of word"},
+           {"g G, Home End", "start / end of file"},
+           {"<n>G", "go to offset n"},
+           {"Ctrl-D Ctrl-U", "half a screen down / up"},
+           {"Ctrl-F Ctrl-B", "a screen down / up"},
+           {"zz zt zb", "put the cursor row centre / top / bottom"},
+           {"<n><key>", "repeat: 12l moves 12 bytes right"},
+       }},
+      {"Search",
+       {
+           {"/", "search for bytes or text"},
+           {"n N", "next / previous match"},
+       }},
+      {"Marks and jumps",
+       {
+           {"m<a-z>", "set a mark here"},
+           {"'<a-z>", "jump to a mark"},
+           {"''", "back to where the last jump started"},
+           {"Ctrl-O Tab", "back / forward along the jump list"},
+       }},
+      {"Structure",
+       {
+           {"s", "structure pane instead of the inspector"},
+           {"f F, ) (, ] [", "next / previous field boundary"},
+           {":ksy <file>", "apply a Kaitai Struct schema"},
+       }},
+      {"Compare",
+       {
+           {":diff <file>", "compare against another file"},
+           {"d D", "next / previous differing byte"},
+       }},
+      {"Selection",
+       {
+           {"v", "start / clear a selection"},
+           {"y", "copy the selection to the clipboard"},
+           {"Y", "cycle the copy format"},
+           {"H #", "digests of the selection or the file"},
+       }},
+      {"Commands",
+       {
+           {":<n>, :0x1f4", "go to an offset"},
+           {":$", "go to the last byte"},
+           {":set columns=8", "set columns, or words=<n>"},
+           {":w <file>", "write the selection out"},
+           {":copy <fmt>", "copy as hex, c, python or base64"},
+           {":hash", "digests, same as #"},
+           {":verify", "check the checksums the file declares"},
+           {":note <text>", "annotate the selection"},
+           {":delnote", "remove the note under the cursor"},
+           {":marks, :notes", "list the marks, jumps and notes"},
+           {":q", "quit"},
+       }},
+      {"View",
+       {
+           {"+ -", "add / remove a column"},
+           {"Alt+ Alt-", "grow / shrink the word size"},
+           {"c", "colour bytes by class"},
+           {"%", "show the entropy ribbon"},
+           {"M", "show the minimap"},
+           {"r", "reload the file"},
+       }},
+      {"Inspector",
+       {
+           {"E", "toggle little / big endian"},
+           {"B", "cycle the number base"},
+       }},
+      {"Other",
+       {
+           {"?", "show this help"},
+           {"q", "quit"},
+       }},
+  };
+  return sections;
+}
+
+size_t keymap_key_width() {
+  size_t width = 0;
+  for (const auto &section : keymap()) {
+    for (const auto &binding : section.bindings) {
+      width = std::max(width, binding.keys.size());
+    }
+  }
+  return width;
+}
+
+namespace {
+
+// roff treats a leading '.' or '\'' as a request, and '\' as an escape.
+std::string roff_escape(const std::string &text) {
+  std::string out;
+  for (const char c : text) {
+    if (c == '\\') {
+      out += "\\e";
+    } else {
+      out += c;
+    }
+  }
+  if (!out.empty() && (out[0] == '.' || out[0] == '\'')) {
+    out.insert(out.begin(), '\\');
+    out.insert(out.begin() + 1, '&');
+  }
+  return out;
+}
+
+} // namespace
+
+std::string manpage(const std::string &version) {
+  std::ostringstream out;
+
+  out << ".TH HEXTUI 1 \"\" \"hextui " << version << "\" \"User Commands\"\n"
+      << ".SH NAME\n"
+      << "hextui \\- a vim-flavoured hex viewer for the terminal\n"
+      << ".SH SYNOPSIS\n"
+      << ".B hextui\n"
+      << ".I file\n"
+      << "[\\fIfile-to-compare-against\\fR]\n"
+      << ".br\n"
+      << ".B hextui\n"
+      << ".B \\-\n"
+      << ".br\n"
+      << ".B hextui\n"
+      << "[\\fB\\-h\\fR|\\fB\\-\\-help\\fR] [\\fB\\-V\\fR|\\fB\\-\\-version\\fR]"
+      << " [\\fB\\-\\-man\\fR]\n"
+      << ".SH DESCRIPTION\n"
+      << "Opens a binary file and moves through it with the keys you already\n"
+      << "use. The file is watched while it is open, so writes from another\n"
+      << "process appear on their own.\n"
+      << ".PP\n"
+      << "Nothing in hextui modifies the file you opened.\n"
+      << ".PP\n"
+      << "Given a second file, hextui compares the two: differing bytes are\n"
+      << "highlighted and\n.B d\nand\n.B D\nstep between them.\n"
+      << ".PP\n"
+      << "A single\n.B \\-\n"
+      << "reads standard input. A pipe cannot be seeked, so the data is\n"
+      << "spooled to a temporary file first and removed on exit.\n"
+      << ".SH OPTIONS\n"
+      << ".TP\n.BR \\-h \", \" \\-\\-help\nShow a summary of the keys.\n"
+      << ".TP\n.BR \\-V \", \" \\-\\-version\nShow the version.\n"
+      << ".TP\n.B \\-\\-man\nWrite this manual page to standard output.\n";
+
+  out << ".SH KEYS\n";
+  for (const auto &section : keymap()) {
+    out << ".SS " << roff_escape(section.title) << "\n";
+    for (const auto &binding : section.bindings) {
+      out << ".TP\n.B " << roff_escape(binding.keys) << "\n"
+          << roff_escape(binding.description) << "\n";
+    }
+  }
+
+  out << ".SH SEARCH\n"
+      << "The\n.B /\nquery line accepts hex bytes\n"
+      << "(\\fIde ad be ef\\fR), single-byte wildcards (\\fI4f ?? 4f\\fR) or\n"
+      << "quoted text (\\fI\"PNG\"\\fR). Searching covers the whole file and\n"
+      << "wraps at the ends.\n"
+      << ".SH STRUCTURE\n"
+      << "For PNG, JPEG, GIF, ELF, ZIP, RIFF and BMP, hextui follows the\n"
+      << "container's own lengths through the file and names the field under\n"
+      << "the cursor. Further formats can be described in Kaitai Struct\n"
+      << ".RI ( .ksy )\n"
+      << "files; see FILES.\n"
+      << ".SH FILES\n"
+      << ".TP\n.I $XDG_CONFIG_HOME/hextui/formats/*.ksy\n"
+      << "Kaitai Struct schemas, matched against a file by extension.\n"
+      << ".TP\n.I $XDG_DATA_HOME/hextui/notes/\n"
+      << "Marks and annotations, one file per file inspected.\n"
+      << ".SH ENVIRONMENT\n"
+      << ".TP\n.B HEXTUI_FORMATS\n"
+      << "Directory searched for .ksy schemas before the ones above.\n"
+      << ".TP\n.B HEXTUI_NOTES\n"
+      << "Directory holding marks and annotations.\n"
+      << ".SH EXIT STATUS\n"
+      << "0 on success, 1 if the file cannot be opened.\n";
+
+  return out.str();
+}
+
+std::string keymap_to_text() {
+  const size_t width = keymap_key_width();
+
+  std::ostringstream out;
+  bool first = true;
+  for (const auto &section : keymap()) {
+    if (!first) {
+      out << "\n";
+    }
+    first = false;
+
+    out << section.title << ":\n";
+    for (const auto &binding : section.bindings) {
+      out << "  " << binding.keys
+          << std::string(width - binding.keys.size() + 2, ' ')
+          << binding.description << "\n";
+    }
+  }
+  return out.str();
+}

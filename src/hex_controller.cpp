@@ -1,14 +1,606 @@
 #include "hex_controller.h"
+#include "clipboard.h"
+#include "excmd.h"
+
+#include <algorithm>
+#include <fstream>
 
 using namespace ftxui;
 
 HexController::HexController(HexModel &model) : model(model) {}
+
+// --------------------------------------------------------------------------
+// Jumps, marks and the jump list
+// --------------------------------------------------------------------------
+
+void HexController::jumpTo(size_t offset) {
+  const size_t from = model.buffer.getAbsoluteCursor();
+  if (from != offset) {
+    model.jumps.push(from);
+  }
+  model.buffer.moveTo(offset);
+}
+
+bool HexController::processPendingMark(ftxui::Event const &event) {
+  model.pending_mark = false;
+  if (!event.is_character() || event.character().size() != 1) {
+    return true; // Anything else cancels, as in vim.
+  }
+
+  const char letter = event.character()[0];
+  const size_t cursor = model.buffer.getAbsoluteCursor();
+  if (!model.marks.set(letter, cursor)) {
+    model.status_message = "marks are a-z";
+    return true;
+  }
+  std::string error;
+  if (!model.saveNotes(error)) {
+    model.status_message = std::string("mark ") + letter +
+                           " set, but not saved: " + error;
+    return true;
+  }
+  model.status_message =
+      std::string("mark ") + letter + " set at " + std::to_string(cursor);
+  model.last_command = std::string("m") + letter;
+  return true;
+}
+
+bool HexController::processPendingJump(ftxui::Event const &event) {
+  model.pending_jump = false;
+  if (!event.is_character() || event.character().size() != 1) {
+    return true;
+  }
+
+  const char letter = event.character()[0];
+
+  // '' returns to where the last jump started, which is the top of the list.
+  if (letter == '\'') {
+    size_t target = 0;
+    if (model.jumps.back(model.buffer.getAbsoluteCursor(), target)) {
+      model.buffer.moveTo(target);
+      model.status_message = "";
+    } else {
+      model.status_message = "no previous position";
+    }
+    model.last_command = "''";
+    return true;
+  }
+
+  size_t target = 0;
+  if (!model.marks.get(letter, target)) {
+    model.status_message = std::string("mark not set: ") + letter;
+    return true;
+  }
+  if (target >= model.buffer.fileSize()) {
+    model.status_message =
+        std::string("mark ") + letter + " is past the end of the file";
+    return true;
+  }
+
+  jumpTo(target);
+  model.status_message = "";
+  model.last_command = std::string("'") + letter;
+  return true;
+}
+
+// --------------------------------------------------------------------------
+// Structure and diff navigation
+// --------------------------------------------------------------------------
+
+void HexController::moveToField(bool forward) {
+  if (model.structure.empty()) {
+    model.status_message = "no structure parsed for this file";
+    return;
+  }
+
+  const size_t cursor = model.buffer.getAbsoluteCursor();
+  size_t target = 0;
+  const bool found = forward
+                         ? next_field_start(model.structure, cursor, target)
+                         : previous_field_start(model.structure, cursor, target);
+  if (!found) {
+    model.status_message = forward ? "last field" : "first field";
+    return;
+  }
+
+  model.buffer.moveTo(target);
+  const Field *field = field_at(model.structure, target);
+  model.status_message = field != nullptr ? field->name : "";
+}
+
+void HexController::moveToDifference(bool forward) {
+  if (!model.diffing()) {
+    model.status_message = "no file to compare against (:diff <file>)";
+    return;
+  }
+
+  const size_t cursor = model.buffer.getAbsoluteCursor();
+  size_t target = 0;
+  const bool found =
+      forward ? next_difference(model.diff_self, model.diff_other, cursor + 1,
+                                target)
+              : previous_difference(model.diff_self, model.diff_other, cursor,
+                                    target);
+  if (!found) {
+    model.status_message = forward ? "no later difference"
+                                   : "no earlier difference";
+    return;
+  }
+
+  // A difference past the end of this file cannot be shown; say so rather
+  // than moving the cursor somewhere that does not exist.
+  if (target >= model.buffer.fileSize()) {
+    model.status_message = "the files differ past the end of this one, at " +
+                           std::to_string(target);
+    return;
+  }
+
+  jumpTo(target);
+  model.status_message = "";
+}
+
+void HexController::computeHashes() {
+  size_t begin = 0, end = 0;
+  if (model.selectionRange(begin, end)) {
+    model.digests = hash_range(model.buffer.blockReader(), begin,
+                               end - begin + 1);
+    model.digest_scope = "selection at " + std::to_string(begin);
+  } else {
+    model.digests =
+        hash_range(model.buffer.blockReader(), 0, model.buffer.fileSize());
+    model.digest_scope = "whole file";
+  }
+  model.overlay = Overlay::Hashes;
+}
+
+// --------------------------------------------------------------------------
+// Search
+// --------------------------------------------------------------------------
+
+void HexController::runSearch(bool forward, size_t repeat) {
+  if (!model.pattern.valid()) {
+    model.status_message = "no previous search";
+    return;
+  }
+
+  size_t cursor = model.buffer.getAbsoluteCursor();
+  bool found = false;
+
+  for (size_t i = 0; i < repeat; ++i) {
+    size_t hit = 0;
+    const bool ok = forward ? model.buffer.findNext(cursor, model.pattern, hit)
+                            : model.buffer.findPrev(cursor, model.pattern, hit);
+    if (!ok) {
+      found = false;
+      break;
+    }
+    cursor = hit;
+    found = true;
+  }
+
+  if (found) {
+    jumpTo(cursor);
+    model.status_message = "";
+  } else {
+    model.status_message = "not found: " + model.pattern.display;
+  }
+}
+
+bool HexController::processSearchInput(ftxui::Event const &event) {
+  if (event == Event::Escape) {
+    model.mode = InputMode::Normal;
+    model.search_input.clear();
+    model.status_message = "";
+    return true;
+  }
+
+  if (event == Event::Return) {
+    const SearchPattern parsed = parse_pattern(model.search_input);
+    model.mode = InputMode::Normal;
+
+    if (!parsed.valid()) {
+      // Keep the previous pattern: a typo should not disable n/N.
+      model.status_message = "bad pattern: " + parsed.error;
+      model.search_input.clear();
+      return true;
+    }
+
+    model.pattern = parsed;
+    model.search_input.clear();
+    model.last_command = "/" + parsed.display;
+
+    // Start from one before the cursor so a match *at* the cursor is found.
+    const size_t cursor = model.buffer.getAbsoluteCursor();
+    size_t hit = 0;
+    const size_t from = cursor > 0 ? cursor - 1 : model.buffer.fileSize();
+    if (model.buffer.findNext(from, model.pattern, hit)) {
+      jumpTo(hit);
+      model.status_message = "";
+    } else {
+      model.status_message = "not found: " + model.pattern.display;
+    }
+    return true;
+  }
+
+  if (event == Event::Backspace) {
+    // Drop a whole UTF-8 code point, not a single byte.
+    while (!model.search_input.empty() &&
+           (static_cast<unsigned char>(model.search_input.back()) & 0xC0) ==
+               0x80) {
+      model.search_input.pop_back();
+    }
+    if (!model.search_input.empty()) {
+      model.search_input.pop_back();
+    }
+    return true;
+  }
+
+  if (event.is_character()) {
+    model.search_input += event.character();
+    return true;
+  }
+
+  return true; // Swallow everything else while the query line is open.
+}
+
+// --------------------------------------------------------------------------
+// Selection and export
+// --------------------------------------------------------------------------
+
+std::vector<uint8_t> HexController::currentBytes() const {
+  size_t begin = 0, end = 0;
+  if (!model.selectionRange(begin, end)) {
+    begin = model.buffer.getAbsoluteCursor();
+    end = begin;
+  }
+  return model.buffer.readRange(begin, end - begin + 1);
+}
+
+void HexController::yankSelection() {
+  const std::vector<uint8_t> bytes = currentBytes();
+  if (bytes.empty()) {
+    model.status_message = "nothing to copy";
+    return;
+  }
+
+  const std::string payload = format_bytes(bytes, model.export_format);
+  std::string error;
+  if (copy_to_clipboard(payload, error)) {
+    model.status_message = "copied " + std::to_string(bytes.size()) +
+                           " bytes as " +
+                           export_format_name(model.export_format);
+    model.selecting = false;
+  } else {
+    model.status_message = error;
+  }
+}
+
+void HexController::writeSelection(const std::string &path) {
+  const std::vector<uint8_t> bytes = currentBytes();
+  if (bytes.empty()) {
+    model.status_message = "nothing to write";
+    return;
+  }
+
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (!out) {
+    model.status_message = "cannot open " + path;
+    return;
+  }
+  out.write(reinterpret_cast<const char *>(bytes.data()),
+            static_cast<std::streamsize>(bytes.size()));
+  if (!out) {
+    model.status_message = "write failed: " + path;
+    return;
+  }
+
+  model.status_message =
+      "wrote " + std::to_string(bytes.size()) + " bytes to " + path;
+  model.selecting = false;
+}
+
+// --------------------------------------------------------------------------
+// The `:` command line
+// --------------------------------------------------------------------------
+
+void HexController::runExCommand(const std::string &line) {
+  const ExCommand cmd = parse_ex(line);
+
+  switch (cmd.kind) {
+  case ExKind::Error:
+    model.status_message = cmd.error;
+    return;
+
+  case ExKind::Quit:
+    model.screen.ExitLoopClosure()();
+    return;
+
+  case ExKind::Help:
+    model.overlay = Overlay::Help;
+    return;
+
+  case ExKind::Goto: {
+    const size_t size = model.buffer.fileSize();
+    if (size == 0) {
+      model.status_message = "empty file";
+      return;
+    }
+    if (cmd.offset >= size) {
+      model.status_message = "offset past end of file";
+      return;
+    }
+    jumpTo(cmd.offset);
+    model.status_message = "";
+    return;
+  }
+
+  case ExKind::GotoEnd: {
+    const size_t size = model.buffer.fileSize();
+    if (size > 0) {
+      jumpTo(size - 1);
+    }
+    model.status_message = "";
+    return;
+  }
+
+  case ExKind::Diff: {
+    if (cmd.argument.empty()) {
+      if (!model.diffing()) {
+        model.status_message = "diff needs a file name";
+        return;
+      }
+      model.closeOther();
+      model.status_message = "comparison closed";
+      return;
+    }
+    std::string error;
+    if (!model.openOther(cmd.argument, error)) {
+      model.status_message = error;
+      return;
+    }
+    size_t first = 0;
+    if (next_difference(model.diff_self, model.diff_other, 0, first)) {
+      model.status_message = "first difference at " + std::to_string(first);
+    } else {
+      model.status_message = "the files are identical";
+    }
+    return;
+  }
+
+  case ExKind::Hash:
+    computeHashes();
+    return;
+
+  case ExKind::Marks:
+    model.overlay = Overlay::Marks;
+    return;
+
+  case ExKind::Note: {
+    size_t begin = 0, end = 0;
+    if (!model.selectionRange(begin, end)) {
+      begin = model.buffer.getAbsoluteCursor();
+      end = begin;
+    }
+    model.addNote(begin, end, cmd.argument);
+    model.selecting = false;
+
+    std::string error;
+    if (!model.saveNotes(error)) {
+      // The note is in memory either way; say plainly that it will not last.
+      model.status_message = "note added, but not saved: " + error;
+      return;
+    }
+    model.status_message = "noted " + std::to_string(end - begin + 1) +
+                           " bytes at " + std::to_string(begin);
+    return;
+  }
+
+  case ExKind::DelNote: {
+    if (!model.removeNoteAt(model.buffer.getAbsoluteCursor())) {
+      model.status_message = "no note here";
+      return;
+    }
+    std::string error;
+    if (!model.saveNotes(error)) {
+      model.status_message = "note removed, but not saved: " + error;
+      return;
+    }
+    model.status_message = "note removed";
+    return;
+  }
+
+  case ExKind::Verify: {
+    model.runVerify();
+    model.overlay = Overlay::Verify;
+    model.status_message = checksum_summary(model.checksums);
+    return;
+  }
+
+  case ExKind::Ksy: {
+    std::string error;
+    if (!model.applyKsyFile(cmd.argument, error)) {
+      model.status_message = error;
+      return;
+    }
+    model.side_pane = SidePane::Structure;
+    model.status_message = "applied " + cmd.argument + ": " +
+                           std::to_string(model.structure.fields.size()) +
+                           " fields";
+    return;
+  }
+
+  case ExKind::Write:
+    writeSelection(cmd.argument);
+    return;
+
+  case ExKind::Copy: {
+    if (!cmd.argument.empty()) {
+      ExportFormat format = model.export_format;
+      if (!parse_export_format(cmd.argument, format)) {
+        model.status_message = "unknown format: " + cmd.argument +
+                               " (hex, c, python, base64)";
+        return;
+      }
+      model.export_format = format;
+    }
+    yankSelection();
+    return;
+  }
+
+  case ExKind::Set: {
+    long value = 0;
+    try {
+      value = std::stol(cmd.value);
+    } catch (const std::exception &) {
+      model.status_message = "not a number: " + cmd.value;
+      return;
+    }
+    if (value < 1) {
+      model.status_message = cmd.name + " must be at least 1";
+      return;
+    }
+
+    if (cmd.name == "columns" || cmd.name == "cols") {
+      model.columns = static_cast<size_t>(value);
+    } else if (cmd.name == "words" || cmd.name == "wordsize") {
+      model.word_size = static_cast<size_t>(value);
+    } else {
+      model.status_message = "unknown option: " + cmd.name;
+      return;
+    }
+    model.status_message = "";
+    return;
+  }
+  }
+}
+
+bool HexController::processCommandInput(ftxui::Event const &event) {
+  if (event == Event::Escape) {
+    model.mode = InputMode::Normal;
+    model.command_input.clear();
+    model.status_message = "";
+    return true;
+  }
+
+  if (event == Event::Return) {
+    const std::string line = model.command_input;
+    model.mode = InputMode::Normal;
+    model.command_input.clear();
+    model.last_command = ":" + line;
+    runExCommand(line);
+    return true;
+  }
+
+  if (event == Event::Backspace) {
+    while (!model.command_input.empty() &&
+           (static_cast<unsigned char>(model.command_input.back()) & 0xC0) ==
+               0x80) {
+      model.command_input.pop_back();
+    }
+    if (!model.command_input.empty()) {
+      model.command_input.pop_back();
+    }
+    return true;
+  }
+
+  if (event.is_character()) {
+    model.command_input += event.character();
+    return true;
+  }
+
+  return true;
+}
+
+// --------------------------------------------------------------------------
+// Viewport placement
+// --------------------------------------------------------------------------
+
+void HexController::placeCursorRow(char where) {
+  const size_t bytes_per_row = model.bytesPerRow();
+  if (bytes_per_row == 0) {
+    return;
+  }
+
+  const size_t cursor_row = model.buffer.getAbsoluteCursor() / bytes_per_row;
+  size_t top_row = cursor_row;
+
+  if (where == 'z') {
+    const size_t half = model.rowsPerScreen() / 2;
+    top_row = (cursor_row > half) ? cursor_row - half : 0;
+  } else if (where == 'b') {
+    const size_t rows = model.rowsPerScreen();
+    const size_t span = rows > 0 ? rows - 1 : 0;
+    top_row = (cursor_row > span) ? cursor_row - span : 0;
+  }
+
+  model.scrollTo(top_row * bytes_per_row);
+}
+
+void HexController::scrollRows(bool down, size_t rows) {
+  // Never scroll by nothing: if the viewport has not been measured yet, one
+  // row is a far better answer than standing still.
+  const size_t bytes = std::max<size_t>(rows, 1) * model.bytesPerRow();
+  if (down) {
+    model.buffer.moveRight(bytes);
+  } else {
+    model.buffer.moveLeft(bytes);
+  }
+}
+
+// --------------------------------------------------------------------------
+// Dispatch
+// --------------------------------------------------------------------------
 
 bool HexController::processEvent(ftxui::Event const &event) {
   bool updated = false;
 
   if (event == Event::Custom) {
     return true;
+  }
+
+  // The view posts this from its very first frame, before the layout is known
+  // and therefore before the viewport size exists. Claiming the event forces
+  // the immediate redraw that computes it -- otherwise the first keystroke is
+  // handled against a viewport of zero and scrolls nowhere.
+  if (event == Event::Special("Loading")) {
+    return true;
+  }
+
+  // Overlays are modal: they consume every key until dismissed.
+  if (model.overlay != Overlay::None) {
+    if (event == Event::Character('?') || event == Event::Escape ||
+        event == Event::Character('q') || event == Event::Return ||
+        event == Event::Character('#') || event == Event::Character('H')) {
+      model.overlay = Overlay::None;
+    }
+    return true;
+  }
+
+  if (model.mode == InputMode::Search) {
+    return processSearchInput(event);
+  }
+  if (model.mode == InputMode::Command) {
+    return processCommandInput(event);
+  }
+
+  // `z` waits for the second key of zz / zt / zb.
+  if (model.pending_z) {
+    model.pending_z = false;
+    if (event == Event::Character('z') || event == Event::Character('t') ||
+        event == Event::Character('b')) {
+      placeCursorRow(event.character()[0]);
+      model.last_command = std::string("z") + event.character()[0];
+      return true;
+    }
+    return true; // Any other key cancels the prefix.
+  }
+
+  // `m` and `'` are prefixes too: both wait for a mark letter.
+  if (model.pending_mark) {
+    return processPendingMark(event);
+  }
+  if (model.pending_jump) {
+    return processPendingJump(event);
   }
 
   // Handle number prefix (0-9), vim style: it multiplies the next command.
@@ -19,9 +611,12 @@ bool HexController::processEvent(ftxui::Event const &event) {
     return true;
   }
 
-  // Default move amount (1 if no prefix was set).
-  const size_t amount = (model.move_count > 0) ? model.move_count : 1;
-  model.move_count = 0; // Reset after execution
+  // Default move amount (1 if no prefix was set). The count is *not* cleared
+  // here: an event this function does not recognise -- a resize, a refresh,
+  // the watcher firing -- would otherwise silently discard a half-typed
+  // prefix. It is cleared at the bottom, only once something consumed it.
+  const size_t count = model.move_count;
+  const size_t amount = (count > 0) ? count : 1;
 
   const std::string prefix = (amount > 1 ? std::to_string(amount) : "");
   const size_t word_size = model.word_size > 0 ? model.word_size : 1;
@@ -88,6 +683,57 @@ bool HexController::processEvent(ftxui::Event const &event) {
     updated = true;
   }
 
+  // 'g' goes to the start; a count makes it an absolute offset, as does 'G'
+  // with a count -- 500G is the vim way of saying "go to 500".
+  if (event == Event::Character('g')) {
+    if (count > 0) {
+      jumpTo(count);
+      model.last_command = prefix + "g";
+    } else {
+      jumpTo(0);
+      model.last_command = "g";
+    }
+    updated = true;
+  }
+  if (event == Event::Character('G')) {
+    if (count > 0) {
+      jumpTo(count);
+      model.last_command = prefix + "G";
+    } else {
+      const size_t size = model.buffer.fileSize();
+      jumpTo(size > 0 ? size - 1 : 0);
+      model.last_command = "G";
+    }
+    updated = true;
+  }
+
+  if (event == Event::Character('z')) {
+    model.pending_z = true;
+    return true;
+  }
+
+  // Page and half-page scrolls.
+  if (event == Event::CtrlD) {
+    scrollRows(true, model.rowsPerScreen() / 2);
+    model.last_command = "^D";
+    updated = true;
+  }
+  if (event == Event::CtrlU) {
+    scrollRows(false, model.rowsPerScreen() / 2);
+    model.last_command = "^U";
+    updated = true;
+  }
+  if (event == Event::CtrlF || event == Event::PageDown) {
+    scrollRows(true, model.rowsPerScreen());
+    model.last_command = "^F";
+    updated = true;
+  }
+  if (event == Event::CtrlB || event == Event::PageUp) {
+    scrollRows(false, model.rowsPerScreen());
+    model.last_command = "^B";
+    updated = true;
+  }
+
   // Event::Home/End cover the common terminals; the raw sequences are kept
   // for the ones that report the legacy CSI forms.
   const auto legacy_home = Event::Special({27, 91, 72});
@@ -101,6 +747,53 @@ bool HexController::processEvent(ftxui::Event const &event) {
   if (event == Event::End || event == legacy_end) {
     model.buffer.goEnd();
     model.last_command = "End";
+    updated = true;
+  }
+
+  // Search and the command line.
+  if (event == Event::Character('/')) {
+    model.mode = InputMode::Search;
+    model.search_input.clear();
+    model.status_message = "";
+    model.move_count = 0;
+    return true;
+  }
+  if (event == Event::Character(':')) {
+    model.mode = InputMode::Command;
+    model.command_input.clear();
+    model.status_message = "";
+    model.move_count = 0;
+    return true;
+  }
+  if (event == Event::Character('n')) {
+    runSearch(/*forward=*/true, amount);
+    model.last_command = prefix + "n";
+    updated = true;
+  }
+  if (event == Event::Character('N')) {
+    runSearch(/*forward=*/false, amount);
+    model.last_command = prefix + "N";
+    updated = true;
+  }
+
+  // Selection.
+  if (event == Event::Character('v')) {
+    model.selecting = !model.selecting;
+    model.selection_anchor = model.buffer.getAbsoluteCursor();
+    model.last_command = "v";
+    model.status_message = model.selecting ? "" : "selection cleared";
+    updated = true;
+  }
+  if (event == Event::Character('y')) {
+    yankSelection();
+    model.last_command = "y";
+    updated = true;
+  }
+  if (event == Event::Character('Y')) {
+    model.export_format = next_export_format(model.export_format);
+    model.status_message =
+        std::string("copy format: ") + export_format_name(model.export_format);
+    model.last_command = "Y";
     updated = true;
   }
 
@@ -130,8 +823,125 @@ bool HexController::processEvent(ftxui::Event const &event) {
     updated = true;
   }
 
+  if (event == Event::Character('c')) {
+    model.colour_bytes = !model.colour_bytes;
+    model.last_command = "c";
+    updated = true;
+  }
+
+  if (event == Event::Character('%')) {
+    model.show_entropy = !model.show_entropy;
+    model.last_command = "%";
+    updated = true;
+  }
+
+  if (event == Event::Character('E')) {
+    model.endianness = (model.endianness == Endianness::Little)
+                           ? Endianness::Big
+                           : Endianness::Little;
+    model.last_command = "E";
+    updated = true;
+  }
+
+  if (event == Event::Character('B')) {
+    model.number_base = next_number_base(model.number_base);
+    model.last_command = "B";
+    updated = true;
+  }
+
+  // Marks and the jump list.
+  if (event == Event::Character('m')) {
+    model.pending_mark = true;
+    return true;
+  }
+  if (event == Event::Character('\'') || event == Event::Character('`')) {
+    model.pending_jump = true;
+    return true;
+  }
+  if (event == Event::CtrlO) {
+    size_t target = 0;
+    if (model.jumps.back(model.buffer.getAbsoluteCursor(), target)) {
+      model.buffer.moveTo(target);
+      model.status_message = "";
+    } else {
+      model.status_message = "start of the jump list";
+    }
+    model.last_command = "^O";
+    updated = true;
+  }
+  if (event == Event::Tab) {
+    size_t target = 0;
+    if (model.jumps.forward(target)) {
+      model.buffer.moveTo(target);
+      model.status_message = "";
+    } else {
+      model.status_message = "end of the jump list";
+    }
+    model.last_command = "Tab";
+    updated = true;
+  }
+
+  // Structure.
+  if (event == Event::Character('s')) {
+    model.side_pane = (model.side_pane == SidePane::Inspector)
+                          ? SidePane::Structure
+                          : SidePane::Inspector;
+    model.last_command = "s";
+    updated = true;
+  }
+  // Three spellings of the same two motions. `[` and `]` are the vim-shaped
+  // ones but sit behind AltGr on a French layout, and stepping through fields
+  // is something you do repeatedly; `f`/`F` need no modifier anywhere, and
+  // `(`/`)` are unshifted on AZERTY.
+  if (event == Event::Character(']') || event == Event::Character('f') ||
+      event == Event::Character(')')) {
+    moveToField(/*forward=*/true);
+    model.last_command = event.character();
+    updated = true;
+  }
+  if (event == Event::Character('[') || event == Event::Character('F') ||
+      event == Event::Character('(')) {
+    moveToField(/*forward=*/false);
+    model.last_command = event.character();
+    updated = true;
+  }
+
+  // Diff.
+  if (event == Event::Character('d')) {
+    moveToDifference(/*forward=*/true);
+    model.last_command = "d";
+    updated = true;
+  }
+  if (event == Event::Character('D')) {
+    moveToDifference(/*forward=*/false);
+    model.last_command = "D";
+    updated = true;
+  }
+
+  // The minimap and the digests.
+  if (event == Event::Character('M')) {
+    model.show_minimap = !model.show_minimap;
+    model.last_command = "M";
+    updated = true;
+  }
+  // `#` is AltGr+3 on a French layout, so `H` does the same thing.
+  if (event == Event::Character('#') || event == Event::Character('H')) {
+    computeHashes();
+    model.last_command = event.character();
+    return true;
+  }
+
+  if (event == Event::Character('?')) {
+    model.overlay = Overlay::Help;
+    return true;
+  }
+
   if (event == Event::Character('r')) {
     model.buffer.reload();
+    model.loadStructure();
+    // The contents may have changed without the size changing, which is
+    // exactly the case the minimap's cache key cannot see.
+    model.minimap.clear();
     model.last_command = "r";
     updated = true;
   }
@@ -141,5 +951,8 @@ bool HexController::processEvent(ftxui::Event const &event) {
     return true;
   }
 
+  if (updated) {
+    model.move_count = 0; // Consumed.
+  }
   return updated;
 }

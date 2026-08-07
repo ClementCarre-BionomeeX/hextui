@@ -2,6 +2,24 @@ add_executable(hextui_tests
   test_main.cpp
   test_utils.cpp
   test_buffer.cpp
+  test_buffer_search.cpp
+  test_search.cpp
+  test_inspect.cpp
+  test_inspect_extra.cpp
+  test_keymap.cpp
+  test_magic.cpp
+  test_export.cpp
+  test_excmd.cpp
+  test_hash.cpp
+  test_marks.cpp
+  test_diff.cpp
+  test_minimap.cpp
+  test_structure.cpp
+  test_yaml.cpp
+  test_ksy.cpp
+  test_sidecar.cpp
+  test_verify.cpp
+  test_large.cpp
 )
 
 target_link_libraries(hextui_tests PRIVATE hextui_core)

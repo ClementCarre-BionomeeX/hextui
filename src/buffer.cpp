@@ -3,7 +3,24 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <stdexcept>
+
+#if defined(__linux__)
+#define HEXTUI_HAVE_INOTIFY 1
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <sys/inotify.h>
+#include <unistd.h>
+#endif
+
+namespace {
+
+// Block size for whole-file scans. Large enough that the per-read overhead
+// disappears, small enough to stay out of the way in memory.
+constexpr size_t kSearchBlock = 1u << 16;
+
+} // namespace
 
 Buffer::Buffer(const std::string &file, std::function<void()> rcb, size_t chunk)
     : chunk_size_(chunk > 0 ? chunk : 1), filename_(file),
@@ -32,6 +49,11 @@ Buffer::Buffer(const std::string &file, std::function<void()> rcb, size_t chunk)
     last_write_time_ = std::filesystem::file_time_type::min();
   }
 
+#if defined(HEXTUI_HAVE_INOTIFY)
+  // Created before the thread starts so the destructor can always signal it.
+  wake_fd_ = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+#endif
+
   // Launch the file-watcher thread only once the state above is consistent.
   watcher_thread_ = std::thread([this] { watchFileChanges(); });
 }
@@ -42,8 +64,25 @@ Buffer::~Buffer() {
     running_ = false;
   }
   wake_cv_.notify_all();
+
+#if defined(HEXTUI_HAVE_INOTIFY)
+  if (wake_fd_ >= 0) {
+    const uint64_t one = 1;
+    // Interrupts the watcher's poll(); a failed write only costs us the
+    // 500ms timeout, so the result is deliberately not acted upon.
+    [[maybe_unused]] ssize_t written = ::write(wake_fd_, &one, sizeof(one));
+  }
+#endif
+
   if (watcher_thread_.joinable())
     watcher_thread_.join();
+
+#if defined(HEXTUI_HAVE_INOTIFY)
+  if (wake_fd_ >= 0) {
+    ::close(wake_fd_);
+    wake_fd_ = -1;
+  }
+#endif
 }
 
 void Buffer::refreshFileSizeLocked() {
@@ -184,6 +223,16 @@ void Buffer::moveRight(size_t amount) {
   checkChunksLocked(absolute_cursor_);
 }
 
+void Buffer::moveTo(size_t position) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (file_size_ == 0) {
+    absolute_cursor_ = 0;
+    return;
+  }
+  absolute_cursor_ = std::min(position, file_size_ - 1);
+  checkChunksLocked(absolute_cursor_);
+}
+
 void Buffer::goHome() {
   std::lock_guard<std::mutex> lock(mutex_);
   absolute_cursor_ = 0;
@@ -205,6 +254,332 @@ void Buffer::reload() {
   checkChunksLocked(absolute_cursor_, /*force=*/true);
 }
 
+// --------------------------------------------------------------------------
+// Search
+// --------------------------------------------------------------------------
+
+bool Buffer::scanForward(size_t begin, size_t end, const SearchPattern &pattern,
+                         size_t &out) const {
+  const size_t size = fileSize();
+  const size_t width = pattern.size();
+  if (width == 0 || size < width) {
+    return false;
+  }
+
+  // A match starting later than this would run past EOF.
+  const size_t limit = std::min(end, size - width + 1);
+  if (begin >= limit) {
+    return false;
+  }
+
+  std::ifstream file(filename_, std::ios::binary);
+  if (!file) {
+    return false;
+  }
+
+  std::vector<uint8_t> block;
+  size_t pos = begin;
+  while (pos < limit) {
+    const size_t want = std::min(kSearchBlock, size - pos);
+    block.resize(want);
+    file.seekg(static_cast<std::streamoff>(pos));
+    file.read(reinterpret_cast<char *>(block.data()),
+              static_cast<std::streamsize>(want));
+    const size_t got = static_cast<size_t>(file.gcount());
+    if (got < width) {
+      return false;
+    }
+
+    for (size_t i = 0; i + width <= got; ++i) {
+      if (pos + i >= limit) {
+        return false;
+      }
+      if (pattern.matches_at(block.data() + i)) {
+        out = pos + i;
+        return true;
+      }
+    }
+
+    if (pos + got >= size) {
+      return false;
+    }
+    // Overlap by width-1 so a match straddling the block boundary is seen.
+    pos += got - (width - 1);
+    file.clear();
+  }
+  return false;
+}
+
+bool Buffer::scanBackward(size_t begin, size_t end,
+                          const SearchPattern &pattern, size_t &out) const {
+  const size_t size = fileSize();
+  const size_t width = pattern.size();
+  if (width == 0 || size < width) {
+    return false;
+  }
+
+  const size_t limit = std::min(end, size - width + 1);
+  if (begin >= limit) {
+    return false;
+  }
+
+  std::ifstream file(filename_, std::ios::binary);
+  if (!file) {
+    return false;
+  }
+
+  std::vector<uint8_t> block;
+  size_t hi = limit; // Exclusive upper bound on the match start.
+  while (hi > begin) {
+    const size_t span = std::min(kSearchBlock, hi - begin);
+    const size_t lo = hi - span;
+    // Read the starts in [lo, hi) plus the tail the last one needs.
+    const size_t want = std::min(span + width - 1, size - lo);
+
+    block.resize(want);
+    file.seekg(static_cast<std::streamoff>(lo));
+    file.read(reinterpret_cast<char *>(block.data()),
+              static_cast<std::streamsize>(want));
+    const size_t got = static_cast<size_t>(file.gcount());
+
+    for (size_t i = span; i-- > 0;) {
+      if (i + width > got) {
+        continue;
+      }
+      if (pattern.matches_at(block.data() + i)) {
+        out = lo + i;
+        return true;
+      }
+    }
+
+    hi = lo;
+    file.clear();
+  }
+  return false;
+}
+
+bool Buffer::findNext(size_t from, const SearchPattern &pattern,
+                      size_t &out) const {
+  const size_t size = fileSize();
+  if (!pattern.valid() || size == 0 || pattern.size() > size) {
+    return false;
+  }
+  const size_t start = (from + 1 < size) ? from + 1 : 0;
+  if (scanForward(start, size, pattern, out)) {
+    return true;
+  }
+  return scanForward(0, start, pattern, out); // Wrap.
+}
+
+bool Buffer::findPrev(size_t from, const SearchPattern &pattern,
+                      size_t &out) const {
+  const size_t size = fileSize();
+  if (!pattern.valid() || size == 0 || pattern.size() > size) {
+    return false;
+  }
+  if (scanBackward(0, from, pattern, out)) {
+    return true;
+  }
+  return scanBackward(from, size, pattern, out); // Wrap.
+}
+
+std::vector<size_t> Buffer::matchesInWindow(size_t start, size_t length,
+                                            const SearchPattern &pattern) const {
+  std::vector<size_t> found;
+  if (!pattern.valid() || length == 0) {
+    return found;
+  }
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  const size_t width = pattern.size();
+  if (data_.size() < width) {
+    return found;
+  }
+
+  // A match beginning before the viewport can still colour bytes inside it.
+  const size_t first =
+      (start > width - 1) ? std::max(chunk_offset_, start - (width - 1))
+                          : chunk_offset_;
+  const size_t last = start + length; // Exclusive.
+
+  const size_t window_end = chunk_offset_ + data_.size();
+  for (size_t pos = first; pos < last; ++pos) {
+    if (pos + width > window_end) {
+      break;
+    }
+    if (pattern.matches_at(data_.data() + (pos - chunk_offset_))) {
+      found.push_back(pos);
+    }
+  }
+  return found;
+}
+
+std::vector<uint8_t> Buffer::readRange(size_t start, size_t length) const {
+  std::vector<uint8_t> out;
+
+  const size_t size = fileSize();
+  if (start >= size || length == 0) {
+    return out;
+  }
+  const size_t want = std::min(length, size - start);
+
+  std::ifstream file(filename_, std::ios::binary);
+  if (!file) {
+    return out;
+  }
+  file.seekg(static_cast<std::streamoff>(start));
+  if (!file) {
+    return out;
+  }
+
+  out.resize(want);
+  file.read(reinterpret_cast<char *>(out.data()),
+            static_cast<std::streamsize>(want));
+  out.resize(static_cast<size_t>(file.gcount()));
+  return out;
+}
+
+BlockReader Buffer::blockReader() const {
+  // Shared rather than moved into the lambda so the result stays copyable,
+  // which is what std::function requires of what it holds.
+  auto stream = std::make_shared<std::ifstream>(filename_, std::ios::binary);
+  const size_t size = fileSize();
+
+  return [stream, size](size_t offset, uint8_t *dst, size_t n) -> size_t {
+    if (dst == nullptr || n == 0 || offset >= size || !stream->good()) {
+      return 0;
+    }
+    const size_t want = std::min(n, size - offset);
+    stream->seekg(static_cast<std::streamoff>(offset));
+    if (!stream->good()) {
+      stream->clear();
+      return 0;
+    }
+    stream->read(reinterpret_cast<char *>(dst),
+                 static_cast<std::streamsize>(want));
+    const size_t got = static_cast<size_t>(stream->gcount());
+    // A short read sets eofbit, which would poison every later seek.
+    stream->clear();
+    return got;
+  };
+}
+
+size_t Buffer::copyFromWindow(size_t start, size_t length, uint8_t *dst) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (dst == nullptr || length == 0 || start < chunk_offset_) {
+    return 0;
+  }
+  if (start >= file_size_) {
+    return 0;
+  }
+
+  const size_t local = start - chunk_offset_;
+  if (local >= data_.size()) {
+    return 0;
+  }
+
+  const size_t available =
+      std::min({length, data_.size() - local, file_size_ - start});
+  std::memcpy(dst, data_.data() + local, available);
+  return available;
+}
+
+// --------------------------------------------------------------------------
+// Watching
+// --------------------------------------------------------------------------
+
+bool Buffer::consumeFileChange() {
+  std::error_code ec;
+  auto current = std::filesystem::last_write_time(filename_, ec);
+  if (ec) {
+    return false; // File might be temporarily unavailable.
+  }
+  if (current == last_write_time_) {
+    return false;
+  }
+  last_write_time_ = current;
+  return true;
+}
+
+void Buffer::notifyChanged() {
+  reload(); // Also refreshes file_size_, which the change may have altered.
+  if (render_callback_) {
+    render_callback_();
+  }
+}
+
+#if defined(HEXTUI_HAVE_INOTIFY)
+
+void Buffer::watchFileChanges() {
+  const int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+  if (fd < 0) {
+    // Fall through to the portable path below rather than giving up.
+    using namespace std::chrono_literals;
+    while (true) {
+      std::unique_lock<std::mutex> lock(wake_mutex_);
+      if (wake_cv_.wait_for(lock, 500ms, [this] { return !running_; })) {
+        return;
+      }
+      lock.unlock();
+      if (consumeFileChange()) {
+        notifyChanged();
+      }
+    }
+  }
+
+  // IN_MODIFY catches ordinary writes; the MOVE/DELETE events catch the
+  // write-to-temp-and-rename that most editors do, after which the watch is
+  // stale and has to be re-established against the new inode.
+  const uint32_t mask = IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB | IN_MOVE_SELF |
+                        IN_DELETE_SELF;
+  int watch = inotify_add_watch(fd, filename_.c_str(), mask);
+
+  char events[4096]
+      __attribute__((aligned(__alignof__(struct inotify_event))));
+
+  while (running_) {
+    struct pollfd pfds[2];
+    pfds[0].fd = fd;
+    pfds[0].events = POLLIN;
+    pfds[0].revents = 0;
+    pfds[1].fd = wake_fd_;
+    pfds[1].events = POLLIN;
+    pfds[1].revents = 0;
+
+    // The timeout is a safety net: it re-establishes a lost watch and catches
+    // anything inotify missed, so correctness never depends on the events
+    // alone. Waking on wake_fd_ is what makes quitting immediate.
+    const int ready = ::poll(pfds, wake_fd_ >= 0 ? 2 : 1, 500);
+    if (!running_) {
+      break;
+    }
+
+    if (ready > 0 && (pfds[0].revents & POLLIN)) {
+      while (::read(fd, events, sizeof(events)) > 0) {
+        // Contents are irrelevant: any event means "re-check the file".
+      }
+    }
+
+    if (watch < 0) {
+      watch = inotify_add_watch(fd, filename_.c_str(), mask);
+    }
+
+    if (consumeFileChange()) {
+      notifyChanged();
+      // A rename over the file invalidates the watch descriptor silently.
+      inotify_rm_watch(fd, watch);
+      watch = inotify_add_watch(fd, filename_.c_str(), mask);
+    }
+  }
+
+  if (watch >= 0) {
+    inotify_rm_watch(fd, watch);
+  }
+  ::close(fd);
+}
+
+#else
+
 void Buffer::watchFileChanges() {
   using namespace std::chrono_literals;
 
@@ -217,17 +592,10 @@ void Buffer::watchFileChanges() {
       }
     }
 
-    std::error_code ec;
-    auto current_write_time = std::filesystem::last_write_time(filename_, ec);
-    if (ec)
-      continue; // file might be temporarily unavailable
-
-    if (current_write_time != last_write_time_) {
-      last_write_time_ = current_write_time;
-      reload(); // Also refreshes file_size_, which the mtime change may alter.
-      if (render_callback_) {
-        render_callback_();
-      }
+    if (consumeFileChange()) {
+      notifyChanged();
     }
   }
 }
+
+#endif
