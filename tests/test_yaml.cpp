@@ -55,10 +55,10 @@ TEST(yaml_reads_a_sequence_of_maps) {
 // The order of `seq` is the order of the file, so it has to survive.
 TEST(yaml_keeps_map_order) {
   const YamlNode root = parse("a: 1\nb: 2\nc: 3\n");
-  CHECK_EQ(root.map.size(), size_t{3});
-  CHECK_EQ(root.map[0].first, std::string("a"));
-  CHECK_EQ(root.map[1].first, std::string("b"));
-  CHECK_EQ(root.map[2].first, std::string("c"));
+  CHECK_EQ(root.entries.size(), size_t{3});
+  CHECK_EQ(root.entries[0].key, std::string("a"));
+  CHECK_EQ(root.entries[1].key, std::string("b"));
+  CHECK_EQ(root.entries[2].key, std::string("c"));
 }
 
 TEST(yaml_reads_flow_sequences) {
@@ -124,7 +124,7 @@ TEST(yaml_reads_deeply_nested_types) {
 
   const YamlNode *types = root.find("types");
   CHECK(types != nullptr);
-  CHECK_EQ(types->map.size(), size_t{2});
+  CHECK_EQ(types->entries.size(), size_t{2});
 
   const YamlNode *header = types->find("header");
   CHECK(header != nullptr);

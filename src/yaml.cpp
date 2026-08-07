@@ -3,21 +3,21 @@
 #include <cctype>
 #include <stdexcept>
 
-const YamlNode *YamlNode::find(const std::string &key) const {
+const YamlNode *YamlNode::find(const std::string &name) const {
   if (kind != Kind::Map) {
     return nullptr;
   }
-  for (const auto &entry : map) {
-    if (entry.first == key) {
-      return &entry.second;
+  for (const YamlNode &entry : entries) {
+    if (entry.key == name) {
+      return &entry;
     }
   }
   return nullptr;
 }
 
-std::string YamlNode::text(const std::string &key,
+std::string YamlNode::text(const std::string &name,
                            const std::string &fallback) const {
-  const YamlNode *node = find(key);
+  const YamlNode *node = find(name);
   if (node == nullptr || !node->isScalar()) {
     return fallback;
   }
@@ -190,6 +190,13 @@ size_t find_key_separator(const std::string &text) {
   return std::string::npos;
 }
 
+// A map entry is the value node with its key attached, which is what lets the
+// entries live in a plain vector of nodes.
+YamlNode as_entry(std::string key, YamlNode value) {
+  value.key = std::move(key);
+  return value;
+}
+
 class Parser {
 public:
   Parser(std::vector<Line> lines) : lines_(std::move(lines)) {}
@@ -262,9 +269,9 @@ private:
         }
         YamlNode item;
         item.kind = YamlNode::Kind::Scalar;
+        item.key = unquote(trim(part.substr(0, colon)));
         item.scalar = unquote(trim(part.substr(colon + 1)));
-        node.map.emplace_back(unquote(trim(part.substr(0, colon))),
-                              std::move(item));
+        node.entries.push_back(std::move(item));
       }
       return node;
     }
@@ -301,7 +308,7 @@ private:
       const std::string key = unquote(trim(line.content.substr(0, colon)));
       const std::string rest = line.content.substr(colon + 1);
       ++index_;
-      node.map.emplace_back(key, parseValue(rest, indent));
+      node.entries.push_back(as_entry(key, parseValue(rest, indent)));
     }
     return node;
   }
@@ -350,8 +357,8 @@ private:
       YamlNode item;
       item.kind = YamlNode::Kind::Map;
       const std::string key = unquote(trim(rest.substr(0, colon)));
-      item.map.emplace_back(key, parseValue(rest.substr(colon + 1),
-                                            item_indent));
+      item.entries.push_back(
+          as_entry(key, parseValue(rest.substr(colon + 1), item_indent)));
 
       while (index_ < lines_.size() && !failed() &&
              lines_[index_].indent == item_indent &&
@@ -366,7 +373,8 @@ private:
             unquote(trim(next.content.substr(0, next_colon)));
         const std::string next_rest = next.content.substr(next_colon + 1);
         ++index_;
-        item.map.emplace_back(next_key, parseValue(next_rest, item_indent));
+        item.entries.push_back(
+            as_entry(next_key, parseValue(next_rest, item_indent)));
       }
 
       node.sequence.push_back(std::move(item));

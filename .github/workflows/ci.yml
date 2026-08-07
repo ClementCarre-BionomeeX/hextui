@@ -64,7 +64,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sanitizer: ["address,undefined", "thread"]
+        # `id` exists only to key the cache: actions/cache rejects a key
+        # containing a comma, and "address,undefined" has one.
+        include:
+          - sanitizer: "address,undefined"
+            id: asan-ubsan
+          - sanitizer: "thread"
+            id: tsan
 
     steps:
       - uses: actions/checkout@v4
@@ -73,8 +79,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/_deps
-          key: deps-san-${{ matrix.sanitizer }}-${{ hashFiles('CMakeLists.txt') }}
-          restore-keys: deps-san-${{ matrix.sanitizer }}-
+          key: deps-san-${{ matrix.id }}-${{ hashFiles('CMakeLists.txt') }}
+          restore-keys: deps-san-${{ matrix.id }}-
 
       - name: Configure
         run: >

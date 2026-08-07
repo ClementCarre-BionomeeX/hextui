@@ -3,6 +3,28 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-08-07
+
+The first release where CI actually ran. It found two things immediately,
+both of them real.
+
+### Fixed
+
+- **hextui did not compile with clang.** `YamlNode` held its map entries in a
+  `std::vector<std::pair<std::string, YamlNode>>`, which instantiates
+  `std::pair` over `YamlNode` while `YamlNode` is still incomplete. The
+  standard guarantees `std::vector` tolerates an incomplete element type and
+  makes no such promise for `std::pair`; GCC accepted it anyway and clang
+  rejected it, correctly. Map entries are now nodes that carry their own key,
+  which is the case the standard does guarantee.
+
+  Every release from 0.5.0 on was Linux/GCC-only as a result, and nothing said
+  so, because the build matrix had never run.
+- **The AddressSanitizer job could not start.** Its dependency cache key was
+  built from the matrix value `address,undefined`, and `actions/cache` rejects
+  a key containing a comma. The matrix now carries a separate identifier for
+  the key.
+
 ## [1.1.0] - 2026-08-07
 
 ### Added
