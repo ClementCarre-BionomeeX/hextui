@@ -33,6 +33,23 @@ private:
 
   void scrollRows(bool down, size_t rows);
 
+  // Moves the cursor and records where it came from, so Ctrl-O can walk back.
+  // Every deliberate long-range move goes through this; the byte-at-a-time
+  // motions deliberately do not, exactly as in vim.
+  void jumpTo(size_t offset);
+
+  // Consumes the letter after `m` or `'`.
+  bool processPendingMark(ftxui::Event const &event);
+  bool processPendingJump(ftxui::Event const &event);
+
+  // `]` and `[`: the next and previous boundary in the parsed structure.
+  void moveToField(bool forward);
+
+  // `d` and `D`: the next and previous byte that differs from the other file.
+  void moveToDifference(bool forward);
+
+  void computeHashes();
+
 public:
   explicit HexController(HexModel &model);
 

@@ -169,11 +169,32 @@ bool HexView::isSelected(size_t abs_pos) const {
   return abs_pos >= begin && abs_pos <= end;
 }
 
+bool HexView::isDifferent(size_t abs_pos) const {
+  if (abs_pos < match_base_) {
+    return false;
+  }
+  const size_t i = abs_pos - match_base_;
+  return i < diff_mask_.size() && diff_mask_[i];
+}
+
+bool HexView::isInCursorField(size_t abs_pos) const {
+  return field_end_ > field_begin_ && abs_pos >= field_begin_ &&
+         abs_pos < field_end_;
+}
+
 Element HexView::decorateByte(Element element, uint8_t byte,
                               size_t abs_pos) const {
   element = element | color(model.colour_bytes ? byte_colour(byte)
                                                : Color::White);
-  // Least specific first: selection, then match, then the cursor itself.
+  // Least specific first, so the more urgent styling wins the pixel: the
+  // enclosing field, then a difference, then the selection, then a search
+  // match, and the cursor last of all.
+  if (isInCursorField(abs_pos)) {
+    element = element | underlined;
+  }
+  if (isDifferent(abs_pos)) {
+    element = element | bgcolor(Color::Red) | color(Color::White);
+  }
   if (isSelected(abs_pos)) {
     element = element | bgcolor(Color::Blue) | color(Color::White);
   }
@@ -233,11 +254,7 @@ Element HexView::formatInspector(size_t index) {
   const std::string order_label =
       (order == Endianness::Little) ? "LE" : "BE";
 
-  return window(
-      hbox({text("Inspector:") | bold, filler(),
-            text(order_label + " " + number_base_name(base)) |
-                color(Color::Yellow)}),
-      vbox({
+  Elements rows = {
           text("   uint8: " + format_unsigned(u8, base)),
           text("    int8: " + show_signed(model.buffer, index, 1, order, base)),
           text("  uint16: " + show_unsigned(model.buffer, index, 2, order, base)),
@@ -259,7 +276,134 @@ Element HexView::formatInspector(size_t index) {
           text("    guid: " + show_guid(model.buffer, index, order)),
           text("   ascii: " + ascii),
           text("  utf-16: " + utf16_text),
-      }));
+  };
+
+  if (model.diffing()) {
+    rows.push_back(separator());
+    rows.push_back(diffRow(index));
+  }
+
+  return window(
+      hbox({text("Inspector:") | bold, filler(),
+            text(order_label + " " + number_base_name(base)) |
+                color(Color::Yellow)}),
+      vbox(rows));
+}
+
+// The byte the other file holds here, when there is one to compare against.
+Element HexView::diffRow(size_t index) {
+  uint8_t theirs = 0;
+  const size_t got = model.diff_other.read(index, &theirs, 1);
+  if (got == 0) {
+    return text("   other: (past the end of that file)") | color(Color::Red);
+  }
+
+  uint8_t mine = 0;
+  const bool same = model.buffer.byteAt(index, mine) && mine == theirs;
+  const std::string shown =
+      to_hex(theirs, 2) +
+      (is_printable_ascii(theirs)
+           ? std::string(" '") + static_cast<char>(theirs) + "'"
+           : "");
+  return text("   other: " + shown) |
+         color(same ? Color::Green : Color::Red);
+}
+
+Element HexView::formatStructure(size_t index) {
+  if (model.structure.empty()) {
+    return window(text("Structure:") | bold,
+                  vbox({text("  no parser recognised this file"),
+                        text("  (PNG, JPEG, GIF, ELF, ZIP, RIFF, BMP)") | dim,
+                        text(""), text("  s returns to the inspector") | dim}));
+  }
+
+  const Field *current = field_at(model.structure, index);
+
+  // Scroll the list so the field under the cursor stays visible: a PNG with a
+  // hundred chunks would otherwise show only the first screenful for ever.
+  const auto &fields = model.structure.fields;
+  size_t current_row = 0;
+  for (size_t i = 0; i < fields.size(); ++i) {
+    if (&fields[i] == current) {
+      current_row = i;
+      break;
+    }
+  }
+
+  const int height = model.content_box_.y_max - model.content_box_.y_min;
+  const size_t visible =
+      height > 4 ? static_cast<size_t>(height - 4) : size_t{16};
+  size_t first = 0;
+  if (current_row >= visible / 2) {
+    first = current_row - visible / 2;
+  }
+  if (first + visible > fields.size()) {
+    first = (fields.size() > visible) ? fields.size() - visible : 0;
+  }
+
+  Elements lines;
+  for (size_t i = first; i < fields.size() && i < first + visible; ++i) {
+    const Field &field = fields[i];
+
+    std::string label(static_cast<size_t>(field.depth) * 2, ' ');
+    label += field.name;
+    if (!field.value.empty()) {
+      label += ": " + field.value;
+    }
+
+    Element line = hbox({
+        text(to_hex(field.offset, 6)) | color(Color::GrayDark),
+        text(" "),
+        text(label),
+    });
+    if (&field == current) {
+      line = line | inverted;
+    } else if (field.depth == 0) {
+      line = line | bold;
+    }
+    lines.push_back(line);
+  }
+
+  if (!model.structure.note.empty()) {
+    lines.push_back(separator());
+    lines.push_back(text(" " + model.structure.note) | color(Color::Yellow));
+  }
+
+  return window(hbox({text("Structure:") | bold, filler(),
+                      text(model.structure.format) | color(Color::Yellow)}),
+                vbox(lines));
+}
+
+Element HexView::minimapCell(size_t row_index) {
+  if (row_index >= model.minimap.size()) {
+    return text(" ");
+  }
+  const MinimapCell &cell = model.minimap[row_index];
+  if (cell.blank) {
+    return text(" ");
+  }
+
+  // The stretch of the file currently on screen is marked, so the map doubles
+  // as a scrollbar.
+  const size_t visible_begin = model.viewport_offset;
+  const size_t visible_end =
+      visible_begin + model.viewport_size * model.bytesPerRow();
+  const bool on_screen = cell.offset < visible_end &&
+                         cell.offset + cell.length > visible_begin;
+
+  const size_t cursor = model.buffer.getAbsoluteCursor();
+  const bool has_cursor =
+      cursor >= cell.offset && cursor < cell.offset + cell.length;
+
+  Element element =
+      text(entropy_glyph(cell.entropy)) | color(entropy_colour(cell.entropy));
+  if (on_screen) {
+    element = element | bgcolor(Color::GrayDark);
+  }
+  if (has_cursor) {
+    element = element | inverted;
+  }
+  return element;
 }
 
 Element HexView::formatRuler() {
@@ -370,23 +514,80 @@ std::vector<Element> HexView::generate_content() {
     }
   }
 
+  // And the diff mask, from one read of each file rather than one per byte.
+  diff_mask_.assign(model.diffing() ? visible : 0, false);
+  if (model.diffing()) {
+    std::vector<uint8_t> mine(visible, 0), theirs(visible, 0);
+    const size_t got_mine =
+        model.diff_self.read(match_base_, mine.data(), visible);
+    const size_t got_theirs =
+        model.diff_other.read(match_base_, theirs.data(), visible);
+    for (size_t i = 0; i < visible; ++i) {
+      const bool have_mine = i < got_mine;
+      const bool have_theirs = i < got_theirs;
+      if (!have_mine && !have_theirs) {
+        break; // Past the end of both: nothing to disagree about.
+      }
+      diff_mask_[i] =
+          (have_mine != have_theirs) || (mine[i] != theirs[i]);
+    }
+  }
+
+  // The field the cursor sits in, underlined across the whole row.
+  field_begin_ = field_end_ = 0;
+  if (!model.structure.empty()) {
+    const Field *field =
+        field_at(model.structure, model.buffer.getAbsoluteCursor());
+    if (field != nullptr) {
+      field_begin_ = field->offset;
+      field_end_ = field->offset + field->length;
+    }
+  }
+
+  const bool show_marks = !model.marks.all().empty();
+
   {
     Elements header;
+    if (model.show_minimap) {
+      header.push_back(text(" "));
+      header.push_back(text(" "));
+    }
     if (model.show_entropy) {
       header.push_back(text(" ") | dim);
+      header.push_back(text(" "));
+    }
+    if (show_marks) {
       header.push_back(text(" "));
     }
     header.push_back(formatRuler());
     rows.push_back(hbox(header));
   }
 
+  size_t row_index = 0;
   for (size_t i = model.viewport_offset; i < model.viewport_offset + visible;
-       i += bytes_per_row) {
+       i += bytes_per_row, ++row_index) {
     Elements row;
+
+    if (model.show_minimap) {
+      row.push_back(minimapCell(row_index));
+      row.push_back(text(" "));
+    }
 
     if (model.show_entropy) {
       row.push_back(entropyCell(i, bytes_per_row));
       row.push_back(text(" "));
+    }
+
+    // A mark anywhere in this row shows its letter beside the offset.
+    if (show_marks) {
+      char letter = 0;
+      for (size_t k = 0; k < bytes_per_row && letter == 0; ++k) {
+        letter = model.marks.at(i + k);
+      }
+      row.push_back(letter != 0
+                        ? text(std::string(1, letter)) | color(Color::Magenta) |
+                              bold
+                        : text(" "));
     }
 
     // Rows entirely past EOF get a blank gutter: an offset that does not
@@ -451,6 +652,62 @@ Element HexView::helpOverlay() {
   return window(text(" Keys ") | bold, vbox(lines)) | clear_under | center;
 }
 
+Element HexView::marksOverlay() {
+  Elements lines;
+
+  lines.push_back(text("Marks") | bold | color(Color::Yellow));
+  if (model.marks.all().empty()) {
+    lines.push_back(text("  none set -- ma sets mark a, 'a jumps to it") | dim);
+  } else {
+    for (const auto &entry : model.marks.all()) {
+      lines.push_back(hbox({
+          text(std::string("  ") + entry.first + "  ") | color(Color::Cyan),
+          text("0x" + to_hex(entry.second, 8) + "  " +
+               std::to_string(entry.second)),
+      }));
+    }
+  }
+
+  lines.push_back(text(""));
+  lines.push_back(text("Jump list") | bold | color(Color::Yellow));
+  const auto &jumps = model.jumps.entries();
+  if (jumps.empty()) {
+    lines.push_back(text("  empty") | dim);
+  } else {
+    for (size_t i = 0; i < jumps.size(); ++i) {
+      // The marker shows where Ctrl-O and Tab would move from.
+      const bool here = (i == model.jumps.position());
+      lines.push_back(
+          hbox({text(here ? "  > " : "    ") | color(Color::Green),
+                text("0x" + to_hex(jumps[i], 8) + "  " +
+                     std::to_string(jumps[i]))}));
+    }
+  }
+
+  lines.push_back(text(""));
+  lines.push_back(text("  Esc to close") | dim);
+  return window(text(" Marks ") | bold, vbox(lines)) | clear_under | center;
+}
+
+Element HexView::hashOverlay() {
+  const Digests &d = model.digests;
+
+  Elements lines = {
+      hbox({text("  scope   ") | color(Color::Cyan), text(model.digest_scope)}),
+      hbox({text("  bytes   ") | color(Color::Cyan),
+            text(std::to_string(d.bytes))}),
+      text(""),
+      hbox({text("  crc32   ") | color(Color::Cyan), text(d.crc32)}),
+      hbox({text("  md5     ") | color(Color::Cyan), text(d.md5)}),
+      hbox({text("  sha1    ") | color(Color::Cyan), text(d.sha1)}),
+      hbox({text("  sha256  ") | color(Color::Cyan), text(d.sha256)}),
+      text(""),
+      text("  # or Esc to close") | dim,
+  };
+
+  return window(text(" Digests ") | bold, vbox(lines)) | clear_under | center;
+}
+
 Element HexView::statusLine() {
   if (model.mode == InputMode::Search || model.mode == InputMode::Command) {
     const bool searching = (model.mode == InputMode::Search);
@@ -481,15 +738,35 @@ Element HexView::statusLine() {
   Elements parts;
   parts.push_back(text(" " + command_info.str() + " ") | color(Color::Yellow));
 
-  if (!model.status_message.empty()) {
+  if (model.pending_mark) {
+    parts.push_back(text("m…") | color(Color::Magenta) | bold);
+  } else if (model.pending_jump) {
+    parts.push_back(text("'…") | color(Color::Magenta) | bold);
+  } else if (!model.status_message.empty()) {
     parts.push_back(text(model.status_message) | color(Color::Red) | bold);
   } else if (model.selecting) {
     parts.push_back(text("VISUAL") | color(Color::Blue) | bold);
+  } else if (!model.structure.empty()) {
+    // The field under the cursor, which is the whole point of having parsed
+    // the file: it answers "what am I looking at" without a second pane.
+    const std::string path =
+        field_path(model.structure, model.buffer.getAbsoluteCursor());
+    if (!path.empty()) {
+      parts.push_back(text(path) | color(Color::GrayLight));
+    }
   } else if (model.pattern.valid()) {
     parts.push_back(text("/" + model.pattern.display) | color(Color::GrayLight));
   }
 
   parts.push_back(filler());
+
+  if (model.diffing()) {
+    const size_t differing = count_differences(
+        model.diff_self, model.diff_other, model.viewport_offset,
+        model.viewport_size * model.bytesPerRow());
+    parts.push_back(text(" " + std::to_string(differing) + " diff ") |
+                    color(differing > 0 ? Color::Red : Color::Green));
+  }
   parts.push_back(text("?:help ") | dim);
   parts.push_back(text(" " + generate_infobar() + " ") | color(Color::Cyan));
 
@@ -509,11 +786,21 @@ Element HexView::render() {
 
   model.adjustViewport();
 
+  if (model.show_minimap) {
+    model.refreshMinimap(model.viewport_size);
+  }
+
   const size_t bytes = model.bytesPerRow();
   size_t viewerwidth =
       kGutterDigits + 1 + bytes * 2 + model.columns + bytes + 2;
   if (model.show_entropy) {
     viewerwidth += 2;
+  }
+  if (model.show_minimap) {
+    viewerwidth += 2;
+  }
+  if (!model.marks.all().empty()) {
+    viewerwidth += 1;
   }
 
   Elements title;
@@ -522,7 +809,16 @@ Element HexView::render() {
   if (!model.format_name.empty()) {
     title.push_back(text("· " + model.format_name) | color(Color::Yellow));
   }
+  if (model.diffing()) {
+    title.push_back(text("  vs " + model.other->filename()) |
+                    color(Color::Red));
+  }
   title.push_back(filler());
+
+  const size_t cursor = model.buffer.getAbsoluteCursor();
+  Element side = (model.side_pane == SidePane::Structure)
+                     ? formatStructure(cursor)
+                     : formatInspector(cursor);
 
   Element main = vbox(Elements{
       // Top info bar with the file name and what we think it is.
@@ -534,15 +830,21 @@ Element HexView::render() {
               size(WIDTH, EQUAL, static_cast<int>(viewerwidth)) |
               reflect(model.content_box_),
           separator(),
-          formatInspector(model.buffer.getAbsoluteCursor()) |
-              size(WIDTH, GREATER_THAN, 40) | flex,
+          side | size(WIDTH, GREATER_THAN, 40) | flex,
       }) | flex,
 
       statusLine(),
   });
 
-  if (model.show_help) {
+  switch (model.overlay) {
+  case Overlay::Help:
     return dbox({main, helpOverlay()});
+  case Overlay::Marks:
+    return dbox({main, marksOverlay()});
+  case Overlay::Hashes:
+    return dbox({main, hashOverlay()});
+  case Overlay::None:
+    break;
   }
   return main;
 }

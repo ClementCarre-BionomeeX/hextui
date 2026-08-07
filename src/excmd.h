@@ -13,9 +13,24 @@
 //   :set words=4
 //   :w out.bin    write the selection (or the whole file) out
 //   :copy python  put the selection on the clipboard in that format
+//   :diff other.bin  compare against a second file
+//   :hash         digests of the selection, or of the whole file
+//   :marks        list the marks
 //   :h            open the key map
 //   :q            quit
-enum class ExKind { Goto, GotoEnd, Set, Write, Copy, Help, Quit, Error };
+enum class ExKind {
+  Goto,
+  GotoEnd,
+  Set,
+  Write,
+  Copy,
+  Diff,
+  Hash,
+  Marks,
+  Help,
+  Quit,
+  Error
+};
 
 struct ExCommand {
   ExKind kind = ExKind::Error;

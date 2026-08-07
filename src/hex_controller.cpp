@@ -10,6 +10,144 @@ using namespace ftxui;
 HexController::HexController(HexModel &model) : model(model) {}
 
 // --------------------------------------------------------------------------
+// Jumps, marks and the jump list
+// --------------------------------------------------------------------------
+
+void HexController::jumpTo(size_t offset) {
+  const size_t from = model.buffer.getAbsoluteCursor();
+  if (from != offset) {
+    model.jumps.push(from);
+  }
+  model.buffer.moveTo(offset);
+}
+
+bool HexController::processPendingMark(ftxui::Event const &event) {
+  model.pending_mark = false;
+  if (!event.is_character() || event.character().size() != 1) {
+    return true; // Anything else cancels, as in vim.
+  }
+
+  const char letter = event.character()[0];
+  const size_t cursor = model.buffer.getAbsoluteCursor();
+  if (!model.marks.set(letter, cursor)) {
+    model.status_message = "marks are a-z";
+    return true;
+  }
+  model.status_message =
+      std::string("mark ") + letter + " set at " + std::to_string(cursor);
+  model.last_command = std::string("m") + letter;
+  return true;
+}
+
+bool HexController::processPendingJump(ftxui::Event const &event) {
+  model.pending_jump = false;
+  if (!event.is_character() || event.character().size() != 1) {
+    return true;
+  }
+
+  const char letter = event.character()[0];
+
+  // '' returns to where the last jump started, which is the top of the list.
+  if (letter == '\'') {
+    size_t target = 0;
+    if (model.jumps.back(model.buffer.getAbsoluteCursor(), target)) {
+      model.buffer.moveTo(target);
+      model.status_message = "";
+    } else {
+      model.status_message = "no previous position";
+    }
+    model.last_command = "''";
+    return true;
+  }
+
+  size_t target = 0;
+  if (!model.marks.get(letter, target)) {
+    model.status_message = std::string("mark not set: ") + letter;
+    return true;
+  }
+  if (target >= model.buffer.fileSize()) {
+    model.status_message =
+        std::string("mark ") + letter + " is past the end of the file";
+    return true;
+  }
+
+  jumpTo(target);
+  model.status_message = "";
+  model.last_command = std::string("'") + letter;
+  return true;
+}
+
+// --------------------------------------------------------------------------
+// Structure and diff navigation
+// --------------------------------------------------------------------------
+
+void HexController::moveToField(bool forward) {
+  if (model.structure.empty()) {
+    model.status_message = "no structure parsed for this file";
+    return;
+  }
+
+  const size_t cursor = model.buffer.getAbsoluteCursor();
+  size_t target = 0;
+  const bool found = forward
+                         ? next_field_start(model.structure, cursor, target)
+                         : previous_field_start(model.structure, cursor, target);
+  if (!found) {
+    model.status_message = forward ? "last field" : "first field";
+    return;
+  }
+
+  model.buffer.moveTo(target);
+  const Field *field = field_at(model.structure, target);
+  model.status_message = field != nullptr ? field->name : "";
+}
+
+void HexController::moveToDifference(bool forward) {
+  if (!model.diffing()) {
+    model.status_message = "no file to compare against (:diff <file>)";
+    return;
+  }
+
+  const size_t cursor = model.buffer.getAbsoluteCursor();
+  size_t target = 0;
+  const bool found =
+      forward ? next_difference(model.diff_self, model.diff_other, cursor + 1,
+                                target)
+              : previous_difference(model.diff_self, model.diff_other, cursor,
+                                    target);
+  if (!found) {
+    model.status_message = forward ? "no later difference"
+                                   : "no earlier difference";
+    return;
+  }
+
+  // A difference past the end of this file cannot be shown; say so rather
+  // than moving the cursor somewhere that does not exist.
+  if (target >= model.buffer.fileSize()) {
+    model.status_message = "the files differ past the end of this one, at " +
+                           std::to_string(target);
+    return;
+  }
+
+  jumpTo(target);
+  model.status_message = "";
+}
+
+void HexController::computeHashes() {
+  size_t begin = 0, end = 0;
+  if (model.selectionRange(begin, end)) {
+    model.digests = hash_range(model.buffer.blockReader(), begin,
+                               end - begin + 1);
+    model.digest_scope = "selection at " + std::to_string(begin);
+  } else {
+    model.digests =
+        hash_range(model.buffer.blockReader(), 0, model.buffer.fileSize());
+    model.digest_scope = "whole file";
+  }
+  model.overlay = Overlay::Hashes;
+}
+
+// --------------------------------------------------------------------------
 // Search
 // --------------------------------------------------------------------------
 
@@ -35,7 +173,7 @@ void HexController::runSearch(bool forward, size_t repeat) {
   }
 
   if (found) {
-    model.buffer.moveTo(cursor);
+    jumpTo(cursor);
     model.status_message = "";
   } else {
     model.status_message = "not found: " + model.pattern.display;
@@ -70,7 +208,7 @@ bool HexController::processSearchInput(ftxui::Event const &event) {
     size_t hit = 0;
     const size_t from = cursor > 0 ? cursor - 1 : model.buffer.fileSize();
     if (model.buffer.findNext(from, model.pattern, hit)) {
-      model.buffer.moveTo(hit);
+      jumpTo(hit);
       model.status_message = "";
     } else {
       model.status_message = "not found: " + model.pattern.display;
@@ -172,7 +310,7 @@ void HexController::runExCommand(const std::string &line) {
     return;
 
   case ExKind::Help:
-    model.show_help = true;
+    model.overlay = Overlay::Help;
     return;
 
   case ExKind::Goto: {
@@ -185,14 +323,50 @@ void HexController::runExCommand(const std::string &line) {
       model.status_message = "offset past end of file";
       return;
     }
-    model.buffer.moveTo(cmd.offset);
+    jumpTo(cmd.offset);
     model.status_message = "";
     return;
   }
 
-  case ExKind::GotoEnd:
-    model.buffer.goEnd();
+  case ExKind::GotoEnd: {
+    const size_t size = model.buffer.fileSize();
+    if (size > 0) {
+      jumpTo(size - 1);
+    }
     model.status_message = "";
+    return;
+  }
+
+  case ExKind::Diff: {
+    if (cmd.argument.empty()) {
+      if (!model.diffing()) {
+        model.status_message = "diff needs a file name";
+        return;
+      }
+      model.closeOther();
+      model.status_message = "comparison closed";
+      return;
+    }
+    std::string error;
+    if (!model.openOther(cmd.argument, error)) {
+      model.status_message = error;
+      return;
+    }
+    size_t first = 0;
+    if (next_difference(model.diff_self, model.diff_other, 0, first)) {
+      model.status_message = "first difference at " + std::to_string(first);
+    } else {
+      model.status_message = "the files are identical";
+    }
+    return;
+  }
+
+  case ExKind::Hash:
+    computeHashes();
+    return;
+
+  case ExKind::Marks:
+    model.overlay = Overlay::Marks;
     return;
 
   case ExKind::Write:
@@ -332,11 +506,12 @@ bool HexController::processEvent(ftxui::Event const &event) {
     return true;
   }
 
-  // The help overlay is modal: it consumes every key until it is dismissed.
-  if (model.show_help) {
+  // Overlays are modal: they consume every key until dismissed.
+  if (model.overlay != Overlay::None) {
     if (event == Event::Character('?') || event == Event::Escape ||
-        event == Event::Character('q') || event == Event::Return) {
-      model.show_help = false;
+        event == Event::Character('q') || event == Event::Return ||
+        event == Event::Character('#')) {
+      model.overlay = Overlay::None;
     }
     return true;
   }
@@ -358,6 +533,14 @@ bool HexController::processEvent(ftxui::Event const &event) {
       return true;
     }
     return true; // Any other key cancels the prefix.
+  }
+
+  // `m` and `'` are prefixes too: both wait for a mark letter.
+  if (model.pending_mark) {
+    return processPendingMark(event);
+  }
+  if (model.pending_jump) {
+    return processPendingJump(event);
   }
 
   // Handle number prefix (0-9), vim style: it multiplies the next command.
@@ -444,20 +627,21 @@ bool HexController::processEvent(ftxui::Event const &event) {
   // with a count -- 500G is the vim way of saying "go to 500".
   if (event == Event::Character('g')) {
     if (count > 0) {
-      model.buffer.moveTo(count);
+      jumpTo(count);
       model.last_command = prefix + "g";
     } else {
-      model.buffer.goHome();
+      jumpTo(0);
       model.last_command = "g";
     }
     updated = true;
   }
   if (event == Event::Character('G')) {
     if (count > 0) {
-      model.buffer.moveTo(count);
+      jumpTo(count);
       model.last_command = prefix + "G";
     } else {
-      model.buffer.goEnd();
+      const size_t size = model.buffer.fileSize();
+      jumpTo(size > 0 ? size - 1 : 0);
       model.last_command = "G";
     }
     updated = true;
@@ -605,13 +789,92 @@ bool HexController::processEvent(ftxui::Event const &event) {
     updated = true;
   }
 
+  // Marks and the jump list.
+  if (event == Event::Character('m')) {
+    model.pending_mark = true;
+    return true;
+  }
+  if (event == Event::Character('\'') || event == Event::Character('`')) {
+    model.pending_jump = true;
+    return true;
+  }
+  if (event == Event::CtrlO) {
+    size_t target = 0;
+    if (model.jumps.back(model.buffer.getAbsoluteCursor(), target)) {
+      model.buffer.moveTo(target);
+      model.status_message = "";
+    } else {
+      model.status_message = "start of the jump list";
+    }
+    model.last_command = "^O";
+    updated = true;
+  }
+  if (event == Event::Tab) {
+    size_t target = 0;
+    if (model.jumps.forward(target)) {
+      model.buffer.moveTo(target);
+      model.status_message = "";
+    } else {
+      model.status_message = "end of the jump list";
+    }
+    model.last_command = "Tab";
+    updated = true;
+  }
+
+  // Structure.
+  if (event == Event::Character('s')) {
+    model.side_pane = (model.side_pane == SidePane::Inspector)
+                          ? SidePane::Structure
+                          : SidePane::Inspector;
+    model.last_command = "s";
+    updated = true;
+  }
+  if (event == Event::Character(']')) {
+    moveToField(/*forward=*/true);
+    model.last_command = "]";
+    updated = true;
+  }
+  if (event == Event::Character('[')) {
+    moveToField(/*forward=*/false);
+    model.last_command = "[";
+    updated = true;
+  }
+
+  // Diff.
+  if (event == Event::Character('d')) {
+    moveToDifference(/*forward=*/true);
+    model.last_command = "d";
+    updated = true;
+  }
+  if (event == Event::Character('D')) {
+    moveToDifference(/*forward=*/false);
+    model.last_command = "D";
+    updated = true;
+  }
+
+  // The minimap and the digests.
+  if (event == Event::Character('M')) {
+    model.show_minimap = !model.show_minimap;
+    model.last_command = "M";
+    updated = true;
+  }
+  if (event == Event::Character('#')) {
+    computeHashes();
+    model.last_command = "#";
+    return true;
+  }
+
   if (event == Event::Character('?')) {
-    model.show_help = true;
+    model.overlay = Overlay::Help;
     return true;
   }
 
   if (event == Event::Character('r')) {
     model.buffer.reload();
+    model.loadStructure();
+    // The contents may have changed without the size changing, which is
+    // exactly the case the minimap's cache key cannot see.
+    model.minimap.clear();
     model.last_command = "r";
     updated = true;
   }

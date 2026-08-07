@@ -27,6 +27,7 @@ cmake --install build            # honours CMAKE_INSTALL_PREFIX
 
 ```sh
 hextui <binary file>
+hextui <binary file> <file to compare against>
 hextui --help
 hextui --version
 ```
@@ -50,11 +51,19 @@ hextui --version
 | `n` / `N` | Next / previous match |
 | `v` | Start / clear a selection |
 | `y` / `Y` | Copy the selection / cycle the copy format |
+| `#` | Digests of the selection, or of the file |
+| `m<a-z>` / `'<a-z>` | Set a mark / jump to it |
+| `''` | Back to where the last jump started |
+| `Ctrl-O` / `Tab` | Back / forward along the jump list |
+| `s` | Structure pane instead of the inspector |
+| `]` / `[` | Next / previous field boundary |
+| `d` / `D` | Next / previous differing byte |
 | `:` | Command line (see below) |
 | `+` / `-` | Add / remove a column |
 | `Alt +` / `Alt -` | Grow / shrink the word size |
 | `c` | Toggle byte-class colouring |
 | `%` | Toggle the entropy ribbon |
+| `M` | Toggle the minimap |
 | `E` | Toggle little / big endian |
 | `B` | Cycle the number base |
 | `?` | Show the key map |
@@ -96,6 +105,9 @@ matches forward. Every match visible on screen is tinted.
 | `:set columns=8`, `:set words=4` | Change the layout |
 | `:w out.bin` | Write the selection — or the byte under the cursor — to a file |
 | `:copy python` | Copy in that format: `hex`, `c`, `python` or `base64` |
+| `:diff other.bin` | Compare against another file; bare `:diff` closes it |
+| `:hash` | Digests of the selection, or of the whole file |
+| `:marks` | List the marks and the jump list |
 | `:h`, `:q` | Help, quit |
 
 ## Selecting and exporting
@@ -115,7 +127,52 @@ high — which is usually how you find the payload in a file you know nothing
 about. Each reading covers a 256-byte window rather than the row itself,
 because sixteen bytes cannot hold enough entropy to tell text from noise.
 
+`M` draws a minimap: the same readings, but the whole file squeezed into the
+height of the screen, with the on-screen region marked. It answers "how big is
+the compressed part, and where" without scrolling.
+
 The title bar names the file's format when the leading bytes are recognisable.
+
+## Structure
+
+For PNG, JPEG, GIF, ELF, ZIP, RIFF (WAV/AVI/WebP) and BMP, hextui follows the
+container's own lengths through the file rather than just matching a signature.
+The status bar names the field under the cursor — `chunk IHDR > width` — `s`
+swaps the inspector for the full tree, and `]` and `[` step between field
+boundaries. In an ELF the sections are named from its string table, so you can
+see where `.text` starts and ends.
+
+The lengths come out of the file, so a corrupt or hostile file will hand the
+parser nonsense. Every offset is checked against the file size, no field is
+ever reported for bytes that are not there, and a walk that cannot continue
+says why and stops rather than guessing.
+
+## Comparing two files
+
+```sh
+hextui a.bin b.bin
+```
+
+or `:diff b.bin` while running. Differing bytes are highlighted, the status bar
+counts the ones on screen, the inspector gains the other file's byte, and `d`
+and `D` step between differences across the whole file, not just the visible
+part. When one file is a prefix of the other, everything past the shorter one's
+end counts as differing — a truncated file differs from its original from the
+truncation point on, and saying so is more useful than reporting a match.
+
+## Digests
+
+`#` (or `:hash`) shows CRC-32, MD5, SHA-1 and SHA-256 of the selection, or of
+the whole file when nothing is selected. They are computed in one streaming
+pass, so hashing a large file does not mean loading it.
+
+## Marks
+
+`m` followed by a letter sets a mark; `'` followed by the same letter returns
+to it, and marked rows show the letter beside the offset. Every long-range move
+records where it came from, so `Ctrl-O` and `Tab` walk back and forth through
+that history and `''` returns to where the last jump started. `:marks` lists
+the lot.
 
 ## Colours
 

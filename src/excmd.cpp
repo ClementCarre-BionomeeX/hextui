@@ -123,6 +123,25 @@ ExCommand parse_ex(const std::string &input) {
     return cmd;
   }
 
+  if (verb == "diff") {
+    ExCommand cmd;
+    cmd.kind = ExKind::Diff;
+    cmd.argument = rest; // Empty closes the comparison.
+    return cmd;
+  }
+
+  if (verb == "hash" || verb == "sum") {
+    ExCommand cmd;
+    cmd.kind = ExKind::Hash;
+    return cmd;
+  }
+
+  if (verb == "marks") {
+    ExCommand cmd;
+    cmd.kind = ExKind::Marks;
+    return cmd;
+  }
+
   if (verb == "set") {
     const size_t equals = rest.find('=');
     if (rest.empty() || equals == std::string::npos) {

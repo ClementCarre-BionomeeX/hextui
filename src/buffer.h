@@ -1,5 +1,6 @@
 #pragma once
 
+#include "reader.h"
 #include "search.h"
 
 #include <atomic>
@@ -73,6 +74,15 @@ public:
   // Copies whatever of [start, start+length) is currently resident into `dst`,
   // returning how many bytes were written. Cheap enough to call per row.
   size_t copyFromWindow(size_t start, size_t length, uint8_t *dst) const;
+
+  // A reader over the whole file, for the passes that have to see all of it:
+  // hashing, diffing, the minimap and the structure parsers.
+  //
+  // The returned callback owns its own open stream, so one pass costs one
+  // open rather than one per block. It captures the file size as it was when
+  // this was called: a pass that ran while the file grew would otherwise see
+  // a moving end.
+  BlockReader blockReader() const;
 
 private:
   size_t whichChunkAreWeLocked(size_t position) const;

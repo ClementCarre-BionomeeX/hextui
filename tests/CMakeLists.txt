@@ -10,6 +10,11 @@ add_executable(hextui_tests
   test_magic.cpp
   test_export.cpp
   test_excmd.cpp
+  test_hash.cpp
+  test_marks.cpp
+  test_diff.cpp
+  test_minimap.cpp
+  test_structure.cpp
 )
 
 target_link_libraries(hextui_tests PRIVATE hextui_core)

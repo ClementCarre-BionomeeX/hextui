@@ -25,6 +25,15 @@ public:
   HexViewer(const std::string &filename, ScreenInteractive &screen)
       : model(filename, screen), controller(model), view(model) {}
 
+  // Throws if the second file cannot be read, which main() reports like any
+  // other startup failure.
+  void compareWith(const std::string &other) {
+    std::string error;
+    if (!model.openOther(other, error)) {
+      throw std::runtime_error(error);
+    }
+  }
+
   void run() { model.screen.Loop(shared_from_this()); }
 
   // FTXUI >= 6 renders through OnRender(); Render() is non-virtual there.
@@ -41,7 +50,7 @@ namespace {
 
 void print_usage(const char *program) {
   std::cout
-      << "Usage: " << program << " <binary file>\n"
+      << "Usage: " << program << " <binary file> [file to compare against]\n"
       << "\n"
       << "A vim-flavoured terminal hex viewer. Version " HEXTUI_VERSION ".\n"
       << "\n"
@@ -55,7 +64,10 @@ void print_usage(const char *program) {
       << "Search accepts hex bytes (de ad be ef), wildcards (4f ?? 4f), or\n"
       << "quoted text (\"PNG\").\n"
       << "\n"
-      << "The file is watched: external writes refresh the view.\n";
+      << "The file is watched: external writes refresh the view.\n"
+      << "\n"
+      << "Given a second file, hextui compares the two: differing bytes are\n"
+      << "highlighted and d / D step between them.\n";
 }
 
 } // namespace
@@ -79,6 +91,9 @@ int main(int argc, char *argv[]) {
   try {
     auto screen = ScreenInteractive::Fullscreen();
     auto viewer = std::make_shared<HexViewer>(arg, screen);
+    if (argc > 2) {
+      viewer->compareWith(argv[2]);
+    }
     viewer->run();
   } catch (const std::exception &e) {
     // Reaching the terminal in a sane state matters more than the stack trace:

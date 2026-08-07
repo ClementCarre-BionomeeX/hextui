@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <stdexcept>
 
 #if defined(__linux__)
@@ -436,6 +437,31 @@ std::vector<uint8_t> Buffer::readRange(size_t start, size_t length) const {
             static_cast<std::streamsize>(want));
   out.resize(static_cast<size_t>(file.gcount()));
   return out;
+}
+
+BlockReader Buffer::blockReader() const {
+  // Shared rather than moved into the lambda so the result stays copyable,
+  // which is what std::function requires of what it holds.
+  auto stream = std::make_shared<std::ifstream>(filename_, std::ios::binary);
+  const size_t size = fileSize();
+
+  return [stream, size](size_t offset, uint8_t *dst, size_t n) -> size_t {
+    if (dst == nullptr || n == 0 || offset >= size || !stream->good()) {
+      return 0;
+    }
+    const size_t want = std::min(n, size - offset);
+    stream->seekg(static_cast<std::streamoff>(offset));
+    if (!stream->good()) {
+      stream->clear();
+      return 0;
+    }
+    stream->read(reinterpret_cast<char *>(dst),
+                 static_cast<std::streamsize>(want));
+    const size_t got = static_cast<size_t>(stream->gcount());
+    // A short read sets eofbit, which would poison every later seek.
+    stream->clear();
+    return got;
+  };
 }
 
 size_t Buffer::copyFromWindow(size_t start, size_t length, uint8_t *dst) const {

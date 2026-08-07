@@ -3,6 +3,56 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-08-07
+
+Still reading, and still nothing here modifies the file you opened. This
+release is about the questions you ask of a file you did not write: what are
+these bytes, where have I been, and is this the same file as that one.
+
+### Added
+
+- **Structure overlays.** The container formats are parsed rather than merely
+  recognised: PNG, JPEG, GIF, ELF, ZIP, RIFF (WAV/AVI/WebP) and BMP. `s` swaps
+  the inspector for a structure pane, `]` and `[` step between field
+  boundaries, and the status bar always names the field under the cursor —
+  `chunk IHDR > width` — which is the answer you actually wanted from a hex
+  dump. ELF sections are named from the string table, so `.text` and `.rodata`
+  are labelled where they start.
+
+  The parsers follow lengths read out of the file, which means the file gets to
+  lie to them. Every jump is checked against the file size, a field is never
+  emitted for bytes that are not there, and a walk that cannot continue stops
+  with a note saying why instead of guessing.
+- **Marks and a jump list.** `m<a-z>` sets a mark, `'<a-z>` returns to it, and
+  marked rows show the letter beside the offset. Every long-range move —
+  a search, `G`, `:120`, a mark, a diff step — records where it came from, so
+  `Ctrl-O` and `Tab` walk back and forth along that history and `''` returns to
+  where the last jump started. `:marks` lists both.
+- **Comparing two files.** `hextui a.bin b.bin`, or `:diff other.bin` while
+  running. Differing bytes are highlighted, the status bar counts the ones on
+  screen, the inspector gains the other file's byte, and `d` / `D` step between
+  differences across the whole file. A file that is a prefix of the other
+  differs from the shorter one's length on, which is reported rather than
+  called equal.
+- **A minimap**, on `M`: the whole file as one column of entropy readings, with
+  the on-screen region marked, so it doubles as a scrollbar that shows where
+  the interesting parts are.
+- **Digests**, on `#` or `:hash`: CRC-32, MD5, SHA-1 and SHA-256 of the
+  selection, or of the whole file when nothing is selected. Computed in a
+  streaming pass rather than by loading the file, and written out rather than
+  pulled in — linking OpenSSL to answer "is this the file I think it is" would
+  be a poor trade. All four are checked against the published test vectors.
+
+### Fixed
+
+- The viewport was laid out for one more row than the screen could show, for
+  one frame after startup or a resize. The first box the layout measures is the
+  full-screen loading frame, which is taller than the data pane by the title
+  and status bars, so the first real frame was drawn too tall and quietly
+  clipped. It went unnoticed while nothing was scaled to the viewport height;
+  the minimap made it visible, drawing a map of the whole file whose last rows
+  fell off the bottom of the screen. The layout now settles immediately.
+
 ## [0.3.0] - 2026-08-06
 
 More reading. Editing is still deliberately absent: nothing here modifies the
