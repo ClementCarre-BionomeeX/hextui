@@ -3,6 +3,38 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-08-07
+
+The reading tool is finished, and says so.
+
+There is no functional change from 0.5.1 — this release is the version number
+catching up with what the program already is. Everything a hex viewer is for
+is present and covered by tests: moving, searching, selecting, exporting,
+inspecting, hashing, comparing, parsing structure, and remembering what you
+worked out. 165 tests, clean under AddressSanitizer, UndefinedBehaviorSanitizer
+and ThreadSanitizer, no warnings in project code, and installable as a package
+with a manual.
+
+What 1.0.0 commits to from here:
+
+- **The keys are stable.** Bindings may be added; existing ones will not change
+  meaning or be taken away. Where a key was awkward to reach it was given an
+  alias rather than replaced, and that is the pattern going forward.
+- **The command line is stable.** `:` commands may be added; the existing ones
+  keep their spelling and behaviour.
+- **The notes format is stable.** The sidecar written by 1.0.0 will be readable
+  by later versions. It is line-oriented text on purpose, so it can be read and
+  repaired by hand if that promise is ever broken.
+- **Nothing modifies the file you opened.** This has been true of every release
+  so far and remains true of 1.0.0. It is the next thing to change, and it will
+  arrive behind undo, an atomic save, and a read-only default — not before
+  them.
+
+The one caveat worth stating plainly: the Kaitai support reads a useful subset
+of the language, not all of it, and refuses what it cannot follow rather than
+guessing. That boundary may move, and a schema that works today will keep
+working.
+
 ## [0.5.1] - 2026-08-07
 
 ### Added
