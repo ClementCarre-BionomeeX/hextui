@@ -3,6 +3,17 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-08-07
+
+### Added
+
+- Field navigation answers to `f`/`F` and `)`/`(` as well as `]`/`[`, and the
+  digest overlay to `H` as well as `#`. On a French AZERTY layout both `[`/`]`
+  and `#` are AltGr combinations, which is a poor way to spend a keystroke you
+  repeat while walking a structure. The original bindings still work, so vim
+  muscle memory is intact; these are additional spellings of the same two
+  commands, not replacements.
+
 ## [0.5.0] - 2026-08-07
 
 The end of the reading work. Editing is still absent, and is what comes next.

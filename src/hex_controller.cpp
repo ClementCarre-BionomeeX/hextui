@@ -570,7 +570,7 @@ bool HexController::processEvent(ftxui::Event const &event) {
   if (model.overlay != Overlay::None) {
     if (event == Event::Character('?') || event == Event::Escape ||
         event == Event::Character('q') || event == Event::Return ||
-        event == Event::Character('#')) {
+        event == Event::Character('#') || event == Event::Character('H')) {
       model.overlay = Overlay::None;
     }
     return true;
@@ -889,14 +889,20 @@ bool HexController::processEvent(ftxui::Event const &event) {
     model.last_command = "s";
     updated = true;
   }
-  if (event == Event::Character(']')) {
+  // Three spellings of the same two motions. `[` and `]` are the vim-shaped
+  // ones but sit behind AltGr on a French layout, and stepping through fields
+  // is something you do repeatedly; `f`/`F` need no modifier anywhere, and
+  // `(`/`)` are unshifted on AZERTY.
+  if (event == Event::Character(']') || event == Event::Character('f') ||
+      event == Event::Character(')')) {
     moveToField(/*forward=*/true);
-    model.last_command = "]";
+    model.last_command = event.character();
     updated = true;
   }
-  if (event == Event::Character('[')) {
+  if (event == Event::Character('[') || event == Event::Character('F') ||
+      event == Event::Character('(')) {
     moveToField(/*forward=*/false);
-    model.last_command = "[";
+    model.last_command = event.character();
     updated = true;
   }
 
@@ -918,9 +924,10 @@ bool HexController::processEvent(ftxui::Event const &event) {
     model.last_command = "M";
     updated = true;
   }
-  if (event == Event::Character('#')) {
+  // `#` is AltGr+3 on a French layout, so `H` does the same thing.
+  if (event == Event::Character('#') || event == Event::Character('H')) {
     computeHashes();
-    model.last_command = "#";
+    model.last_command = event.character();
     return true;
   }
 

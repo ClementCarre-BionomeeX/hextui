@@ -66,12 +66,12 @@ the data is spooled to a temporary file first and removed on exit.
 | `n` / `N` | Next / previous match |
 | `v` | Start / clear a selection |
 | `y` / `Y` | Copy the selection / cycle the copy format |
-| `#` | Digests of the selection, or of the file |
+| `H` / `#` | Digests of the selection, or of the file |
 | `m<a-z>` / `'<a-z>` | Set a mark / jump to it |
 | `''` | Back to where the last jump started |
 | `Ctrl-O` / `Tab` | Back / forward along the jump list |
 | `s` | Structure pane instead of the inspector |
-| `]` / `[` | Next / previous field boundary |
+| `f` / `F`, `)` / `(`, `]` / `[` | Next / previous field boundary |
 | `d` / `D` | Next / previous differing byte |
 | `:` | Command line (see below) |
 | `+` / `-` | Add / remove a column |
@@ -173,6 +173,11 @@ files. Drop one in `~/.config/hextui/formats/` (or point `HEXTUI_FORMATS` at a
 directory) and it is used for files with a matching extension whenever no
 built-in parser recognises them. `:ksy <file>` applies one directly. Schemas
 for ICO, MBR and TGA ship in [`formats/`](formats).
+
+Stepping between fields is bound three ways — `f`/`F`, `)`/`(` and `]`/`[` —
+because the vim-shaped brackets sit behind AltGr on a French layout, and this
+is a motion you repeat while walking a structure. Likewise `H` does what `#`
+does.
 
 The supported subset covers what describes a container: `meta`, `seq`, `types`,
 the fixed-width integer and float types, `str`/`strz`, `size`, `contents`,

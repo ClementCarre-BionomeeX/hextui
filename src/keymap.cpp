@@ -33,7 +33,7 @@ const std::vector<KeySection> &keymap() {
       {"Structure",
        {
            {"s", "structure pane instead of the inspector"},
-           {"] [", "next / previous field boundary"},
+           {"f F, ) (, ] [", "next / previous field boundary"},
            {":ksy <file>", "apply a Kaitai Struct schema"},
        }},
       {"Compare",
@@ -46,7 +46,7 @@ const std::vector<KeySection> &keymap() {
            {"v", "start / clear a selection"},
            {"y", "copy the selection to the clipboard"},
            {"Y", "cycle the copy format"},
-           {"#", "digests of the selection or the file"},
+           {"H #", "digests of the selection or the file"},
        }},
       {"Commands",
        {
