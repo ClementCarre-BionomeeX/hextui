@@ -12,15 +12,128 @@ HexModel::HexModel(const std::string &filename, ftxui::ScreenInteractive &screen
   const std::vector<uint8_t> head = buffer.readRange(0, 264);
   format_name = identify_format(head.data(), head.size());
   loadStructure();
+  loadNotes();
+}
+
+void HexModel::loadNotes() {
+  sidecar_path = sidecar_path_for(buffer.filename());
+
+  Sidecar sidecar;
+  if (!load_sidecar(sidecar_path, sidecar)) {
+    return; // No notes yet is the normal case, not a failure.
+  }
+
+  notes = std::move(sidecar.notes);
+  for (const auto &entry : sidecar.marks) {
+    marks.set(entry.first, entry.second);
+  }
+}
+
+bool HexModel::saveNotes(std::string &error) {
+  Sidecar sidecar;
+  sidecar.marks = marks.all();
+  sidecar.notes = notes;
+  return save_sidecar(sidecar_path, sidecar, buffer.filename(), error);
+}
+
+void HexModel::addNote(size_t begin, size_t end, const std::string &text) {
+  Note note;
+  note.begin = begin;
+  note.end = end;
+  note.text = text;
+
+  notes.push_back(std::move(note));
+  std::stable_sort(notes.begin(), notes.end(),
+                   [](const Note &a, const Note &b) {
+                     return a.begin < b.begin;
+                   });
+}
+
+bool HexModel::removeNoteAt(size_t offset) {
+  const Note *target = note_at(notes, offset);
+  if (target == nullptr) {
+    return false;
+  }
+  // note_at returns a pointer into `notes`, so the index is its distance.
+  const size_t index = static_cast<size_t>(target - notes.data());
+  notes.erase(notes.begin() + static_cast<long>(index));
+  return true;
 }
 
 void HexModel::loadStructure() {
   structure = parse_structure(buffer.blockReader(), buffer.fileSize());
+  ksy_in_use.clear();
+
+  // Only reach for a schema when nothing built in recognised the file. The
+  // built-in parsers are the tested ones; a .ksy is there to cover formats
+  // they do not know, not to quietly replace them.
+  if (structure.empty()) {
+    if (ksy_specs.empty()) {
+      ksy_specs = load_ksy_path();
+    }
+    const KsySpec *spec = choose_ksy(ksy_specs, buffer.filename());
+    if (spec != nullptr) {
+      Structure fromSchema =
+          apply_ksy(*spec, buffer.blockReader(), buffer.fileSize());
+      if (!fromSchema.empty()) {
+        structure = std::move(fromSchema);
+        ksy_in_use = spec->path;
+      }
+    }
+  }
+
   // A parsed container is a better description than a signature match, and it
   // is the one that names the variant: "RIFF (WAVE)" rather than "RIFF".
   if (!structure.format.empty()) {
     format_name = structure.format;
   }
+
+  // Checking the declared checksums is one pass over the file. Worth doing up
+  // front so the structure pane can mark the fields, but not on something so
+  // large that opening it would stall.
+  constexpr size_t kVerifyLimit = 64u << 20;
+  checksums.clear();
+  if (buffer.fileSize() <= kVerifyLimit) {
+    runVerify();
+  }
+}
+
+void HexModel::runVerify() {
+  checksums = verify_checksums(structure, buffer.blockReader(),
+                               buffer.fileSize());
+}
+
+const ChecksumCheck *HexModel::checkAt(size_t offset) const {
+  for (const ChecksumCheck &check : checksums) {
+    if (check.offset == offset) {
+      return &check;
+    }
+  }
+  return nullptr;
+}
+
+bool HexModel::applyKsyFile(const std::string &path, std::string &error) {
+  KsySpec spec;
+  if (!load_ksy_file(path, spec, error)) {
+    return false;
+  }
+
+  Structure fromSchema =
+      apply_ksy(spec, buffer.blockReader(), buffer.fileSize());
+  if (fromSchema.empty()) {
+    error = "schema '" + spec.id + "' matched nothing in this file";
+    if (!fromSchema.note.empty()) {
+      error += " (" + fromSchema.note + ")";
+    }
+    return false;
+  }
+
+  structure = std::move(fromSchema);
+  ksy_in_use = path;
+  if (!structure.format.empty()) {
+    format_name = structure.format;
+  }
+  return true;
 }
 
 bool HexModel::openOther(const std::string &path, std::string &error) {

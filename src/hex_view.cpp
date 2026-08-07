@@ -192,6 +192,11 @@ Element HexView::decorateByte(Element element, uint8_t byte,
   if (isInCursorField(abs_pos)) {
     element = element | underlined;
   }
+  // An annotated range is dim-tinted: present enough to see the extent of what
+  // you wrote down, quiet enough not to fight the search and diff colours.
+  if (model.noteAt(abs_pos) != nullptr) {
+    element = element | bgcolor(Color::Purple);
+  }
   if (isDifferent(abs_pos)) {
     element = element | bgcolor(Color::Red) | color(Color::White);
   }
@@ -351,11 +356,23 @@ Element HexView::formatStructure(size_t index) {
       label += ": " + field.value;
     }
 
-    Element line = hbox({
+    Elements parts = {
         text(to_hex(field.offset, 6)) | color(Color::GrayDark),
         text(" "),
         text(label),
-    });
+    };
+
+    // A checksum field says whether it agrees with the bytes it covers.
+    const ChecksumCheck *check = model.checkAt(field.offset);
+    if (check != nullptr) {
+      parts.push_back(
+          check->ok()
+              ? text(" ✓") | color(Color::Green) | bold
+              : text(" ✗ computed " + to_hex(check->computed, 8)) |
+                    color(Color::Red) | bold);
+    }
+
+    Element line = hbox(parts);
     if (&field == current) {
       line = line | inverted;
     } else if (field.depth == 0) {
@@ -685,8 +702,61 @@ Element HexView::marksOverlay() {
   }
 
   lines.push_back(text(""));
+  lines.push_back(text("Notes") | bold | color(Color::Yellow));
+  if (model.notes.empty()) {
+    lines.push_back(text("  none -- :note <text> annotates the selection") |
+                    dim);
+  } else {
+    for (const Note &note : model.notes) {
+      lines.push_back(hbox({
+          text("  " + to_hex(note.begin, 6) + "-" + to_hex(note.end, 6) + "  ") |
+              color(Color::Cyan),
+          text(note.text),
+      }));
+    }
+    if (!model.sidecar_path.empty()) {
+      lines.push_back(text("  saved in " + model.sidecar_path) | dim);
+    }
+  }
+
+  lines.push_back(text(""));
   lines.push_back(text("  Esc to close") | dim);
-  return window(text(" Marks ") | bold, vbox(lines)) | clear_under | center;
+  return window(text(" Marks and notes ") | bold, vbox(lines)) | clear_under |
+         center;
+}
+
+Element HexView::verifyOverlay() {
+  Elements lines;
+
+  if (model.checksums.empty()) {
+    lines.push_back(
+        text("  nothing here carries a checksum hextui can recompute") | dim);
+    lines.push_back(text(""));
+    lines.push_back(
+        text("  PNG chunk CRCs and stored ZIP entries are checkable;") | dim);
+    lines.push_back(
+        text("  a deflated entry would have to be inflated first.") | dim);
+  } else {
+    for (const ChecksumCheck &check : model.checksums) {
+      const bool ok = check.ok();
+      lines.push_back(hbox({
+          text(ok ? "  ok   " : "  FAIL ") |
+              color(ok ? Color::Green : Color::Red) | bold,
+          text(to_hex(check.offset, 6) + "  ") | color(Color::GrayDark),
+          text(check.name + "  "),
+          text("stored " + to_hex(check.stored, 8)) |
+              color(ok ? Color::GrayLight : Color::Red),
+          text(ok ? "" : "  computed " + to_hex(check.computed, 8)) |
+              color(Color::Yellow),
+      }));
+    }
+    lines.push_back(text(""));
+    lines.push_back(text("  " + checksum_summary(model.checksums)) | bold);
+  }
+
+  lines.push_back(text(""));
+  lines.push_back(text("  Esc to close") | dim);
+  return window(text(" Checksums ") | bold, vbox(lines)) | clear_under | center;
 }
 
 Element HexView::hashOverlay() {
@@ -746,6 +816,11 @@ Element HexView::statusLine() {
     parts.push_back(text(model.status_message) | color(Color::Red) | bold);
   } else if (model.selecting) {
     parts.push_back(text("VISUAL") | color(Color::Blue) | bold);
+  } else if (model.noteAt(model.buffer.getAbsoluteCursor()) != nullptr) {
+    // What you wrote about this byte outranks what the format says it is.
+    parts.push_back(
+        text("note: " + model.noteAt(model.buffer.getAbsoluteCursor())->text) |
+        color(Color::Magenta));
   } else if (!model.structure.empty()) {
     // The field under the cursor, which is the whole point of having parsed
     // the file: it answers "what am I looking at" without a second pane.
@@ -804,8 +879,10 @@ Element HexView::render() {
   }
 
   Elements title;
-  title.push_back(text(model.buffer.filename() + " ") | bold |
-                  color(Color::Green));
+  title.push_back(text((model.display_name.empty() ? model.buffer.filename()
+                                                   : model.display_name) +
+                       " ") |
+                  bold | color(Color::Green));
   if (!model.format_name.empty()) {
     title.push_back(text("· " + model.format_name) | color(Color::Yellow));
   }
@@ -843,6 +920,8 @@ Element HexView::render() {
     return dbox({main, marksOverlay()});
   case Overlay::Hashes:
     return dbox({main, hashOverlay()});
+  case Overlay::Verify:
+    return dbox({main, verifyOverlay()});
   case Overlay::None:
     break;
   }

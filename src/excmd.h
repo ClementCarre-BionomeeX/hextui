@@ -27,6 +27,10 @@ enum class ExKind {
   Diff,
   Hash,
   Marks,
+  Ksy,
+  Note,
+  DelNote,
+  Verify,
   Help,
   Quit,
   Error

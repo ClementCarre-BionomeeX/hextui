@@ -11,6 +11,7 @@
 #include "hex_model.h"
 #include "hex_view.h"
 #include "keymap.h"
+#include "spool.h"
 
 using namespace ftxui;
 
@@ -33,6 +34,10 @@ public:
       throw std::runtime_error(error);
     }
   }
+
+  // What the title bar calls the file. Differs from the path when the bytes
+  // came down a pipe and the path is a temporary spool.
+  void setDisplayName(const std::string &name) { model.display_name = name; }
 
   void run() { model.screen.Loop(shared_from_this()); }
 
@@ -88,9 +93,37 @@ int main(int argc, char *argv[]) {
     return 0;
   }
 
+  if (arg == "--man") {
+    // Generated from the same key table as --help and `?`, so the manual
+    // cannot describe a binding the program does not have.
+    std::cout << manpage(HEXTUI_VERSION);
+    return 0;
+  }
+
   try {
+    // A pipe cannot be seeked, so `-` is spooled to a temporary file first.
+    // The spool has to outlive the viewer: it owns the file being read.
+    SpooledInput spool;
+    std::string path = arg;
+    std::string display = arg;
+
+    if (arg == "-") {
+      std::string error;
+      if (!spool.capture(std::cin, error)) {
+        std::cerr << "hextui: " << error << "\n";
+        return 1;
+      }
+      if (!reattach_terminal(error)) {
+        std::cerr << "hextui: " << error << "\n";
+        return 1;
+      }
+      path = spool.path();
+      display = "(standard input)";
+    }
+
     auto screen = ScreenInteractive::Fullscreen();
-    auto viewer = std::make_shared<HexViewer>(arg, screen);
+    auto viewer = std::make_shared<HexViewer>(path, screen);
+    viewer->setDisplayName(display);
     if (argc > 2) {
       viewer->compareWith(argv[2]);
     }

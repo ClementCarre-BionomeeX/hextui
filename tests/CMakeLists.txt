@@ -15,6 +15,11 @@ add_executable(hextui_tests
   test_diff.cpp
   test_minimap.cpp
   test_structure.cpp
+  test_yaml.cpp
+  test_ksy.cpp
+  test_sidecar.cpp
+  test_verify.cpp
+  test_large.cpp
 )
 
 target_link_libraries(hextui_tests PRIVATE hextui_core)

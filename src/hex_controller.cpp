@@ -33,6 +33,12 @@ bool HexController::processPendingMark(ftxui::Event const &event) {
     model.status_message = "marks are a-z";
     return true;
   }
+  std::string error;
+  if (!model.saveNotes(error)) {
+    model.status_message = std::string("mark ") + letter +
+                           " set, but not saved: " + error;
+    return true;
+  }
   model.status_message =
       std::string("mark ") + letter + " set at " + std::to_string(cursor);
   model.last_command = std::string("m") + letter;
@@ -368,6 +374,60 @@ void HexController::runExCommand(const std::string &line) {
   case ExKind::Marks:
     model.overlay = Overlay::Marks;
     return;
+
+  case ExKind::Note: {
+    size_t begin = 0, end = 0;
+    if (!model.selectionRange(begin, end)) {
+      begin = model.buffer.getAbsoluteCursor();
+      end = begin;
+    }
+    model.addNote(begin, end, cmd.argument);
+    model.selecting = false;
+
+    std::string error;
+    if (!model.saveNotes(error)) {
+      // The note is in memory either way; say plainly that it will not last.
+      model.status_message = "note added, but not saved: " + error;
+      return;
+    }
+    model.status_message = "noted " + std::to_string(end - begin + 1) +
+                           " bytes at " + std::to_string(begin);
+    return;
+  }
+
+  case ExKind::DelNote: {
+    if (!model.removeNoteAt(model.buffer.getAbsoluteCursor())) {
+      model.status_message = "no note here";
+      return;
+    }
+    std::string error;
+    if (!model.saveNotes(error)) {
+      model.status_message = "note removed, but not saved: " + error;
+      return;
+    }
+    model.status_message = "note removed";
+    return;
+  }
+
+  case ExKind::Verify: {
+    model.runVerify();
+    model.overlay = Overlay::Verify;
+    model.status_message = checksum_summary(model.checksums);
+    return;
+  }
+
+  case ExKind::Ksy: {
+    std::string error;
+    if (!model.applyKsyFile(cmd.argument, error)) {
+      model.status_message = error;
+      return;
+    }
+    model.side_pane = SidePane::Structure;
+    model.status_message = "applied " + cmd.argument + ": " +
+                           std::to_string(model.structure.fields.size()) +
+                           " fields";
+    return;
+  }
 
   case ExKind::Write:
     writeSelection(cmd.argument);

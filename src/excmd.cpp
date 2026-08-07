@@ -136,7 +136,40 @@ ExCommand parse_ex(const std::string &input) {
     return cmd;
   }
 
-  if (verb == "marks") {
+  if (verb == "note") {
+    if (rest.empty()) {
+      return error("note needs some text");
+    }
+    ExCommand cmd;
+    cmd.kind = ExKind::Note;
+    cmd.argument = rest;
+    return cmd;
+  }
+
+  if (verb == "delnote") {
+    ExCommand cmd;
+    cmd.kind = ExKind::DelNote;
+    return cmd;
+  }
+
+  if (verb == "verify") {
+    ExCommand cmd;
+    cmd.kind = ExKind::Verify;
+    return cmd;
+  }
+
+  if (verb == "ksy") {
+    if (rest.empty()) {
+      return error("ksy needs a .ksy file name");
+    }
+    ExCommand cmd;
+    cmd.kind = ExKind::Ksy;
+    cmd.argument = rest;
+    return cmd;
+  }
+
+  // One overlay lists both, so the two names lead to the same place.
+  if (verb == "marks" || verb == "notes") {
     ExCommand cmd;
     cmd.kind = ExKind::Marks;
     return cmd;

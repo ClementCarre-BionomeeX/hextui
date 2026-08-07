@@ -5,10 +5,13 @@
 #include "export.h"
 #include "hash.h"
 #include "inspect.h"
+#include "ksy.h"
 #include "marks.h"
 #include "minimap.h"
 #include "search.h"
+#include "sidecar.h"
 #include "structure.h"
+#include "verify.h"
 
 #include <ftxui/component/screen_interactive.hpp>
 #include <memory>
@@ -25,7 +28,7 @@ enum class SidePane { Inspector, Structure };
 
 // Modal overlays. Only one can be up at a time, which is why this is one field
 // rather than a bool apiece.
-enum class Overlay { None, Help, Marks, Hashes };
+enum class Overlay { None, Help, Marks, Hashes, Verify };
 
 struct HexModel {
   // Declared before `buffer`: Buffer's constructor starts the watcher thread,
@@ -52,6 +55,11 @@ struct HexModel {
   // Set once at startup from the leading bytes; empty when unrecognised.
   std::string format_name;
 
+  // What the title bar calls the file. Usually its path, but the bytes may
+  // have come down a pipe, in which case the path is a temporary spool and
+  // naming it would be misleading.
+  std::string display_name;
+
   // Selection. `anchor` is where `v` was pressed; the cursor is the other end.
   bool selecting = false;
   size_t selection_anchor = 0;
@@ -76,9 +84,21 @@ struct HexModel {
   SidePane side_pane = SidePane::Inspector;
   Structure structure;
 
-  // Marks and the jump list.
+  // Kaitai schemas found in the search path, and the one in force. A built-in
+  // parser wins when it recognises the file: it is the tested one. A schema
+  // fills the gap when nothing built in matches, and `:ksy` overrides both.
+  std::vector<KsySpec> ksy_specs;
+  std::string ksy_in_use;
+
+  // Checksums the file declares about itself, recomputed and compared.
+  std::vector<ChecksumCheck> checksums;
+
+  // Marks and the jump list. Marks and notes are written back to a sidecar
+  // beside the file, so what you worked out survives quitting.
   Marks marks;
   JumpList jumps;
+  std::vector<Note> notes;
+  std::string sidecar_path;
 
   // The second file, when one has been given. Diffing is off until then.
   // The readers are built once, with it: rebuilding them per frame would mean
@@ -130,6 +150,22 @@ struct HexModel {
 
   // Reparses the structure from the current file contents.
   void loadStructure();
+
+  // Applies a specific .ksy file, overriding whatever is in force. Returns
+  // false with a reason in `error`, leaving the current structure alone.
+  bool applyKsyFile(const std::string &path, std::string &error);
+
+  // Marks and notes, read once at startup and written back on every change.
+  void loadNotes();
+  bool saveNotes(std::string &error);
+
+  // Recomputes every checksum the structure declares.
+  void runVerify();
+  const ChecksumCheck *checkAt(size_t offset) const;
+
+  void addNote(size_t begin, size_t end, const std::string &text);
+  bool removeNoteAt(size_t offset);
+  const Note *noteAt(size_t offset) const { return note_at(notes, offset); }
 
   // Rebuilds the minimap if the height or the file size has moved since it was
   // last built. Cheap to call every frame; expensive only when it acts.

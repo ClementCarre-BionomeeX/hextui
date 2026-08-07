@@ -42,6 +42,7 @@ private:
   ftxui::Element helpOverlay();
   ftxui::Element marksOverlay();
   ftxui::Element hashOverlay();
+  ftxui::Element verifyOverlay();
   ftxui::Element statusLine();
   std::vector<ftxui::Element> formatUtf8Row(size_t start, size_t length);
   std::vector<ftxui::Element> formatHexRow(size_t start, size_t length);
