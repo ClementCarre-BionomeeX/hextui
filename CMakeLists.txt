@@ -1,7 +1,7 @@
 # 3.18 for FetchContent's SOURCE_SUBDIR, used below to take utfcpp's headers
 # without its build.
 cmake_minimum_required(VERSION 3.18)
-project(hextui VERSION 1.0.0 LANGUAGES CXX)
+project(hextui VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
@@ -48,6 +48,7 @@ FetchContent_MakeAvailable(ftxui)
 # Core logic, shared between the executable and the tests.
 add_library(hextui_core STATIC
   src/buffer.cpp
+  src/cli.cpp
   src/clipboard.cpp
   src/diff.cpp
   src/entropy.cpp

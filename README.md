@@ -38,11 +38,19 @@ cd build && cpack               # a .deb and a .tar.gz on Linux
 ```sh
 hextui <binary file>
 hextui <binary file> <file to compare against>
+hextui --ksy schema.ksy <binary file>
 curl -s https://example.com/thing.bin | hextui -
 hextui --help
 hextui --version
 hextui --man > hextui.1
 ```
+
+| Option | Effect |
+| --- | --- |
+| `-k`, `--ksy <file>` | Apply a Kaitai Struct schema, overriding detection |
+| `-h`, `--help` | Show the key map and options |
+| `-V`, `--version` | Show the version |
+| `--man` | Write the manual page to standard output |
 
 A `-` reads standard input. A windowed reader has to seek and a pipe cannot, so
 the data is spooled to a temporary file first and removed on exit.
@@ -171,8 +179,20 @@ says why and stops rather than guessing.
 Further formats are described in [Kaitai Struct](https://kaitai.io) `.ksy`
 files. Drop one in `~/.config/hextui/formats/` (or point `HEXTUI_FORMATS` at a
 directory) and it is used for files with a matching extension whenever no
-built-in parser recognises them. `:ksy <file>` applies one directly. Schemas
-for ICO, MBR and TGA ship in [`formats/`](formats).
+built-in parser recognises them. Schemas for ICO, MBR and TGA ship in
+[`formats/`](formats).
+
+When the file name doesn't give the format away — `dump.bin`, a carved
+fragment, a partition image — name the schema yourself:
+
+```sh
+hextui --ksy ~/schemas/firmware.ksy dump.bin
+```
+
+or `:ksy <file>` once already running. Either way the schema overrides both the
+built-in parsers and the search path. Given on the command line it is a stated
+intention, so hextui refuses to start if the schema can't be read or describes
+nothing in the file, rather than quietly falling back to a guess.
 
 Stepping between fields is bound three ways — `f`/`F`, `)`/`(` and `]`/`[` —
 because the vim-shaped brackets sit behind AltGr on a French layout, and this
