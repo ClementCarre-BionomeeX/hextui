@@ -770,6 +770,22 @@ bool HexController::processEvent(ftxui::Event const &event) {
 
   // Overlays are modal: they consume every key until dismissed.
   if (model.overlay != Overlay::None) {
+    // The help overlay has pages. Arrows as well as `<` and `>`, because the
+    // angle brackets are shifted on every layout and one of these is easier
+    // to reach than the other depending on which layout you have.
+    if (model.overlay == Overlay::Help && model.help_page_count > 0) {
+      const size_t count = model.help_page_count;
+      if (event == Event::Character('>') || event == Event::ArrowRight ||
+          event == Event::Tab) {
+        model.help_page = (model.help_page + 1) % count;
+        return true;
+      }
+      if (event == Event::Character('<') || event == Event::ArrowLeft) {
+        model.help_page = (model.help_page + count - 1) % count;
+        return true;
+      }
+    }
+
     if (event == Event::Character('?') || event == Event::Escape ||
         event == Event::Character('q') || event == Event::Return ||
         event == Event::Character('#') || event == Event::Character('H')) {

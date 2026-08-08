@@ -45,6 +45,21 @@ at.
   because a binary has no lines. Checked against Python's `re` on 36,000
   generated pattern/subject pairs plus 62 hand-picked cases, with no
   disagreements.
+- **The help overlay has pages**, turned with `<` and `>` (or the arrow keys).
+  Three subjects: the key map, a short tutorial on searching with a regular
+  expression, and a cheat sheet for the syntax — so the language search just
+  gained is explained where you are, rather than only in the manual.
+
+  The regex pages and the manual's SEARCH section are generated from the same
+  table. That section used to be a hand-written paragraph listing the same
+  syntax, which is exactly the pair that drifts; the key table was made a
+  single source of truth in 0.2.0 after the keys had already drifted out of
+  the documentation once.
+
+  Pages are split against the *measured* height of the terminal. This fixed
+  something nobody had noticed: the key map had already outgrown a 48-row
+  window, so its last sections — and the line saying more pages existed —
+  were being clipped away silently.
 - **A config file** at `$XDG_CONFIG_HOME/hextui/config.yaml`: layout,
   inspector defaults, the directories that were previously environment-only,
   whether to map files, and every colour hextui draws with. Parsed by the

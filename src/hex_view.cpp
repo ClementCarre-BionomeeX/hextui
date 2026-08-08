@@ -730,26 +730,57 @@ std::string HexView::generate_infobar() {
 }
 
 Element HexView::helpOverlay() {
-  const size_t width = keymap_key_width();
+  // Split against the terminal we actually have: two rows for the window's
+  // border, two for the blank line and the closing hint, and one of slack so
+  // a page never sits flush against the edge.
+  const int height = model.screen.dimy();
+  const size_t room = height > 9 ? static_cast<size_t>(height - 5) : 6;
+
+  const std::vector<HelpPage> pages = paginate_help(help_pages(), room);
+  if (pages.empty()) {
+    return window(text(" Help ") | bold, text(" nothing to show"));
+  }
+  // The controller wraps `<` and `>` around this.
+  model.help_page_count = pages.size();
+
+  const size_t index = model.help_page % pages.size();
+  const HelpPage &page = pages[index];
+  const size_t width = help_left_width(page);
 
   Elements lines;
-  for (const auto &section : keymap()) {
+  for (const HelpSection &section : page.sections) {
     if (!lines.empty()) {
       lines.push_back(text(""));
     }
-    lines.push_back(text(section.title) | bold | color(Color::Yellow));
-    for (const auto &binding : section.bindings) {
+    if (!section.title.empty()) {
+      lines.push_back(text(section.title) | bold | color(Color::Yellow));
+    }
+    for (const HelpRow &row : section.rows) {
+      if (row.isProse()) {
+        // Indented to the same margin as the descriptions beside it, so a
+        // paragraph and a table on the same page share a left edge.
+        lines.push_back(text("  " + row.right));
+        continue;
+      }
       lines.push_back(
-          hbox({text("  " + binding.keys +
-                     std::string(width - binding.keys.size() + 2, ' ')) |
+          hbox({text("  " + row.left +
+                     std::string(width - row.left.size() + 2, ' ')) |
                     color(Color::Cyan),
-                text(binding.description)}));
+                text(row.right)}));
     }
   }
+
   lines.push_back(text(""));
   lines.push_back(text("  ? or Esc to close") | dim);
 
-  return window(text(" Keys ") | bold, vbox(lines)) | clear_under | center;
+  // The page indicator lives in the title, not at the foot. The foot is the
+  // first thing to be clipped when a page is taller than the terminal, and
+  // the one line that must survive is the one saying other pages exist.
+  const std::string heading =
+      " " + page.title + "   < > " + std::to_string(index + 1) + "/" +
+      std::to_string(pages.size()) + " ";
+
+  return window(text(heading) | bold, vbox(lines)) | clear_under | center;
 }
 
 Element HexView::marksOverlay() {

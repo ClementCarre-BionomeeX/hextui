@@ -5,6 +5,7 @@
 #include "diff.h"
 #include "export.h"
 #include "hash.h"
+#include "helppages.h"
 #include "history.h"
 #include "inspect.h"
 #include "ksy.h"
@@ -51,6 +52,15 @@ struct HexModel {
 
   // View options.
   Overlay overlay = Overlay::None;
+
+  // Which page of the help overlay is showing; `<` and `>` walk them. Kept
+  // between openings, so `?` returns you to the page you were reading.
+  //
+  // How many pages there are depends on how tall the terminal is, so the view
+  // works it out while drawing and leaves the count here for the controller
+  // to wrap around.
+  size_t help_page = 0;
+  size_t help_page_count = 1;
   bool colour_bytes = true;
   bool show_entropy = false;
   Endianness endianness = Endianness::Little;

@@ -60,6 +60,7 @@ add_library(hextui_core STATIC
   src/hex_model.cpp
   src/hex_controller.cpp
   src/hex_view.cpp
+  src/helppages.cpp
   src/history.cpp
   src/inspect.cpp
   src/keymap.cpp

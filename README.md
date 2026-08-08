@@ -80,6 +80,12 @@ the data is spooled to a temporary file first and removed on exit.
 | `Ctrl-O` / `Tab` | Back / forward along the jump list |
 | `s` | Structure pane instead of the inspector |
 | `P` | The whole file as one picture |
+| `?` | Help; `<` and `>` turn the page |
+
+The help overlay has pages: the key map, a short tutorial on searching with a
+regular expression, and a cheat sheet for the syntax. How many pages there are
+depends on how tall your terminal is — the content is split to fit rather than
+clipped.
 
 At the `/` and `:` prompts:
 
@@ -136,6 +142,9 @@ ends. `n` and `N` step through matches and take a count, so `3n` jumps three
 matches forward. Every match visible on screen is tinted.
 
 ### Regular expressions
+
+Press `?` and then `>` for a tutorial and a cheat sheet without leaving the
+program; the rest of this section is the same material.
 
 `re:` gets you `.`, `[...]` classes, `\d` `\w` `\s` and their negations,
 `\xNN`, the repeats `*` `+` `?` `{m,n}` (each made lazy by a trailing `?`),
