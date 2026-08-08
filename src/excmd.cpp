@@ -158,6 +158,17 @@ ExCommand parse_ex(const std::string &input) {
     return cmd;
   }
 
+  // The screen, not the bytes: `:w` and `:copy` are the byte paths.
+  if (verb == "export" || verb == "snapshot") {
+    if (rest.empty()) {
+      return error("export needs a file name, ending .html or .svg");
+    }
+    ExCommand cmd;
+    cmd.kind = ExKind::Snapshot;
+    cmd.argument = rest;
+    return cmd;
+  }
+
   if (verb == "ksy") {
     if (rest.empty()) {
       return error("ksy needs a .ksy file name");
@@ -191,4 +202,18 @@ ExCommand parse_ex(const std::string &input) {
   }
 
   return error("unknown command: " + verb);
+}
+
+const std::vector<ExVerb> &ex_verbs() {
+  // Sorted, so completion offers them in a predictable order.
+  static const std::vector<ExVerb> verbs = {
+      {"copy", false},   {"delnote", false}, {"diff", true},
+      {"export", true},  {"h", false},       {"hash", false},
+      {"help", false},   {"ksy", true},      {"marks", false},
+      {"note", false},   {"notes", false},   {"q", false},
+      {"quit", false},   {"set", false},     {"snapshot", true},
+      {"sum", false},    {"verify", false},  {"w", true},
+      {"write", true},   {"y", false},       {"yank", false},
+  };
+  return verbs;
 }

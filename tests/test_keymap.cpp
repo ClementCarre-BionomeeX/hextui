@@ -28,6 +28,19 @@ TEST(every_binding_is_described) {
   }
 }
 
+// Both renderers pad the key column with `width - keys.size()` spaces, which
+// counts bytes. A multi-byte glyph there would silently misalign every row
+// beside it, so the column stays ASCII.
+TEST(key_names_are_ascii_so_the_padding_is_right) {
+  for (const auto &section : keymap()) {
+    for (const auto &binding : section.bindings) {
+      for (const char c : binding.keys) {
+        CHECK(static_cast<unsigned char>(c) < 0x80);
+      }
+    }
+  }
+}
+
 TEST(no_key_is_documented_twice) {
   std::set<std::string> seen;
   for (const auto &section : keymap()) {

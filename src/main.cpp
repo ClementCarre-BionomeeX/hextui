@@ -8,6 +8,7 @@
 #include <string>
 
 #include "cli.h"
+#include "config.h"
 #include "hex_controller.h"
 #include "hex_model.h"
 #include "hex_view.h"
@@ -25,7 +26,11 @@ private:
 
 public:
   HexViewer(const std::string &filename, ScreenInteractive &screen)
-      : model(filename, screen), controller(model), view(model) {}
+      : model(filename, screen), controller(model), view(model) {
+    // `:export` needs a frame to write out. This is the only thing that owns
+    // both halves, so it is the only thing that can join them.
+    controller.setFrameSource([this] { return view.render(); });
+  }
 
   // Throws if the second file cannot be read, which main() reports like any
   // other startup failure.
@@ -39,6 +44,8 @@ public:
   // What the title bar calls the file. Differs from the path when the bytes
   // came down a pipe and the path is a temporary spool.
   void setDisplayName(const std::string &name) { model.display_name = name; }
+
+  void applyConfig(const Config &config) { model.applyConfig(config); }
 
   // Applies a Kaitai schema, overriding whatever was detected. Throws with
   // the reason if it cannot be read or describes nothing in this file.
@@ -122,6 +129,22 @@ int main(int argc, char *argv[]) {
     break;
   }
 
+  // Read before anything opens a file: the config may say where schemas and
+  // notes live, and both are consulted while the model is being built.
+  Config config;
+  load_config_file(config_path(), config);
+  if (!config.formats_dir.empty()) {
+    set_formats_directory(config.formats_dir);
+  }
+  if (!config.notes_dir.empty()) {
+    set_notes_directory(config.notes_dir);
+  }
+  // Before any Buffer exists, since that is what decides how a file is read.
+  // HEXTUI_NO_MMAP still wins, as with the directories above.
+  if (!config.mmap) {
+    FileMapping::setEnabled(false);
+  }
+
   try {
     // A pipe cannot be seeked, so `-` is spooled to a temporary file first.
     // The spool has to outlive the viewer: it owns the file being read.
@@ -145,6 +168,7 @@ int main(int argc, char *argv[]) {
 
     auto screen = ScreenInteractive::Fullscreen();
     auto viewer = std::make_shared<HexViewer>(path, screen);
+    viewer->applyConfig(config);
     viewer->setDisplayName(display);
     if (!options.compare.empty()) {
       viewer->compareWith(options.compare);

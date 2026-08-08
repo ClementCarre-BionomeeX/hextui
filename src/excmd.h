@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <string>
+#include <vector>
 
 // A parsed `:` command.
 //
@@ -13,6 +14,7 @@
 //   :set words=4
 //   :w out.bin    write the selection (or the whole file) out
 //   :copy python  put the selection on the clipboard in that format
+//   :export s.html  write the screen itself out, as HTML or SVG
 //   :diff other.bin  compare against a second file
 //   :hash         digests of the selection, or of the whole file
 //   :marks        list the marks
@@ -28,6 +30,7 @@ enum class ExKind {
   Hash,
   Marks,
   Ksy,
+  Snapshot,
   Note,
   DelNote,
   Verify,
@@ -46,3 +49,15 @@ struct ExCommand {
 };
 
 ExCommand parse_ex(const std::string &input);
+
+// One entry per accepted verb, aliases included, so Tab can offer them.
+//
+// This is a second list of the same names `parse_ex` matches on, which is
+// exactly the kind of pair that drifts. A test walks every name here through
+// `parse_ex` and fails if one stops being a command.
+struct ExVerb {
+  const char *name;
+  bool takes_path; // Tab should offer files rather than verbs after this one.
+};
+
+const std::vector<ExVerb> &ex_verbs();

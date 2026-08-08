@@ -30,11 +30,18 @@ uint64_t hash_path(const std::string &text) {
   return hash;
 }
 
+// Set once from the config file. The environment is checked first, so a
+// one-off `HEXTUI_NOTES=… hextui f` still wins over what the file says.
+std::string configured_notes_directory;
+
 std::string notes_directory() {
   if (const char *override_dir = std::getenv("HEXTUI_NOTES")) {
     if (*override_dir != '\0') {
       return override_dir;
     }
+  }
+  if (!configured_notes_directory.empty()) {
+    return configured_notes_directory;
   }
   if (const char *xdg = std::getenv("XDG_DATA_HOME")) {
     if (*xdg != '\0') {
@@ -74,6 +81,10 @@ std::string to_hex(uint64_t value) {
 }
 
 } // namespace
+
+void set_notes_directory(const std::string &directory) {
+  configured_notes_directory = directory;
+}
 
 std::string sidecar_path_for(const std::string &file) {
   const std::string directory = notes_directory();
@@ -132,7 +143,27 @@ Sidecar parse_sidecar(const std::string &text) {
       sidecar.notes.push_back(std::move(note));
       continue;
     }
+    if (verb == "search") {
+      // The rest of the line verbatim, minus the single space after the verb:
+      // a pattern may legitimately contain quotes, spaces and `#`.
+      std::string rest;
+      std::getline(fields, rest);
+      if (!rest.empty() && rest[0] == ' ') {
+        rest.erase(0, 1);
+      }
+      if (!rest.empty()) {
+        sidecar.searches.push_back(rest);
+      }
+      continue;
+    }
     // Anything else is from a newer version, or a typo. Leave it alone.
+  }
+
+  if (sidecar.searches.size() > kSidecarSearchLimit) {
+    sidecar.searches.erase(
+        sidecar.searches.begin(),
+        sidecar.searches.begin() +
+            static_cast<long>(sidecar.searches.size() - kSidecarSearchLimit));
   }
 
   std::stable_sort(sidecar.notes.begin(), sidecar.notes.end(),
@@ -158,6 +189,22 @@ std::string format_sidecar(const Sidecar &sidecar, const std::string &source) {
     std::replace(text.begin(), text.end(), '\n', ' ');
     std::replace(text.begin(), text.end(), '\r', ' ');
     out << "note " << note.begin << " " << note.end << " " << text << "\n";
+  }
+
+  // Oldest first, and only the tail: this file is meant to stay readable by
+  // hand, and an unbounded transcript of every search would swamp the notes.
+  size_t first = 0;
+  if (sidecar.searches.size() > kSidecarSearchLimit) {
+    first = sidecar.searches.size() - kSidecarSearchLimit;
+  }
+  for (size_t i = first; i < sidecar.searches.size(); ++i) {
+    std::string pattern = sidecar.searches[i];
+    std::replace(pattern.begin(), pattern.end(), '\n', ' ');
+    std::replace(pattern.begin(), pattern.end(), '\r', ' ');
+    pattern = trim(pattern);
+    if (!pattern.empty()) {
+      out << "search " << pattern << "\n";
+    }
   }
   return out.str();
 }

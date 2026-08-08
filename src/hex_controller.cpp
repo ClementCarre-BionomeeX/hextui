@@ -1,6 +1,10 @@
 #include "hex_controller.h"
 #include "clipboard.h"
+#include "complete.h"
 #include "excmd.h"
+#include "snapshot.h"
+
+#include <ftxui/screen/terminal.hpp>
 
 #include <algorithm>
 #include <fstream>
@@ -186,27 +190,118 @@ void HexController::runSearch(bool forward, size_t repeat) {
   }
 }
 
+bool HexController::editPrompt(LineEditor &line, History &history,
+                               ftxui::Event const &event) {
+  // Motion. None of these change the text, so history browsing survives them:
+  // moving the caret through a recalled command is the point of recalling it.
+  if (event == Event::ArrowLeft) {
+    line.left();
+    return true;
+  }
+  if (event == Event::ArrowRight) {
+    line.right();
+    return true;
+  }
+  if (event == Event::ArrowLeftCtrl) {
+    line.wordLeft();
+    return true;
+  }
+  if (event == Event::ArrowRightCtrl) {
+    line.wordRight();
+    return true;
+  }
+  if (event == Event::Home || event == Event::CtrlA) {
+    line.home();
+    return true;
+  }
+  if (event == Event::End || event == Event::CtrlE) {
+    line.end();
+    return true;
+  }
+
+  // History. Up from an untouched prompt gives the newest entry; Down past the
+  // newest gives back whatever was half-typed when browsing started.
+  if (event == Event::ArrowUp) {
+    std::string recalled;
+    if (history.previous(line.text(), recalled)) {
+      line.set(recalled);
+    }
+    model.completions.clear();
+    return true;
+  }
+  if (event == Event::ArrowDown) {
+    std::string recalled;
+    if (history.next(recalled)) {
+      line.set(recalled);
+    }
+    model.completions.clear();
+    return true;
+  }
+
+  // Deletion. Editing the text abandons the history position: what is in the
+  // prompt is no longer the entry we recalled.
+  if (event == Event::Delete) {
+    line.erase();
+    history.stopBrowsing();
+    model.completions.clear();
+    return true;
+  }
+  if (event == Event::CtrlW) {
+    line.deleteWordBefore();
+    history.stopBrowsing();
+    model.completions.clear();
+    return true;
+  }
+  if (event == Event::CtrlK) {
+    line.killToEnd();
+    history.stopBrowsing();
+    model.completions.clear();
+    return true;
+  }
+  if (event == Event::CtrlU) {
+    line.killToStart();
+    history.stopBrowsing();
+    model.completions.clear();
+    return true;
+  }
+
+  return false;
+}
+
 bool HexController::processSearchInput(ftxui::Event const &event) {
   if (event == Event::Escape) {
     model.mode = InputMode::Normal;
-    model.search_input.clear();
+    model.search_line.clear();
+    model.search_history.stopBrowsing();
+    model.completions.clear();
     model.status_message = "";
     return true;
   }
 
   if (event == Event::Return) {
-    const SearchPattern parsed = parse_pattern(model.search_input);
+    const std::string typed = model.search_line.text();
+    const SearchPattern parsed = parse_pattern(typed);
     model.mode = InputMode::Normal;
+    model.completions.clear();
 
     if (!parsed.valid()) {
       // Keep the previous pattern: a typo should not disable n/N.
       model.status_message = "bad pattern: " + parsed.error;
-      model.search_input.clear();
+      model.search_line.clear();
+      model.search_history.stopBrowsing();
       return true;
     }
 
+    // Remember what was typed, not how it was parsed: recalling `"PNG"` should
+    // give back the quotes you would have to retype.
+    model.search_history.add(typed);
+    // Best effort: the pattern is worth keeping, not worth interrupting a
+    // search to complain about.
+    std::string save_error;
+    model.saveNotes(save_error);
+
     model.pattern = parsed;
-    model.search_input.clear();
+    model.search_line.clear();
     model.last_command = "/" + parsed.display;
 
     // Start from one before the cursor so a match *at* the cursor is found.
@@ -223,20 +318,24 @@ bool HexController::processSearchInput(ftxui::Event const &event) {
   }
 
   if (event == Event::Backspace) {
-    // Drop a whole UTF-8 code point, not a single byte.
-    while (!model.search_input.empty() &&
-           (static_cast<unsigned char>(model.search_input.back()) & 0xC0) ==
-               0x80) {
-      model.search_input.pop_back();
+    // Backspace at an empty prompt closes it, as `/` then immediately undoing
+    // it should not leave you stuck in search mode.
+    if (!model.search_line.backspace()) {
+      model.mode = InputMode::Normal;
+      model.status_message = "";
     }
-    if (!model.search_input.empty()) {
-      model.search_input.pop_back();
-    }
+    model.search_history.stopBrowsing();
+    return true;
+  }
+
+  if (editPrompt(model.search_line, model.search_history, event)) {
     return true;
   }
 
   if (event.is_character()) {
-    model.search_input += event.character();
+    model.search_line.insert(event.character());
+    model.search_history.stopBrowsing();
+    model.completions.clear();
     return true;
   }
 
@@ -297,6 +396,61 @@ void HexController::writeSelection(const std::string &path) {
   model.status_message =
       "wrote " + std::to_string(bytes.size()) + " bytes to " + path;
   model.selecting = false;
+}
+
+void HexController::writeSnapshot(const std::string &path) {
+  if (!frame_source_) {
+    model.status_message = "nothing to export from"; // No view attached.
+    return;
+  }
+
+  // Render into a screen of our own rather than reading the live one: the
+  // status line is about to say "wrote ...", and a snapshot showing that
+  // message would be a picture of the export rather than of the file.
+  const int width = model.screen.dimx();
+  const int height = model.screen.dimy();
+  if (width <= 0 || height <= 0) {
+    model.status_message = "the screen has no size yet";
+    return;
+  }
+
+  ftxui::Screen screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(width),
+                                               ftxui::Dimension::Fixed(height));
+
+  // FTXUI reduces a colour to what the terminal supports *in the Color
+  // constructor*, so on a 16-colour terminal `Color::RGB(0x12, 0x34, 0x56)`
+  // has already become the nearest palette entry before anything can read it
+  // back. An HTML or SVG file has no such limit, and a report of a screen
+  // flattened to sixteen colours would be a worse record than the one the
+  // person exporting it was looking at.
+  //
+  // The colours are built inside frame_source_(), so asserting full support
+  // across that call -- and only that call -- is what captures them intact.
+  const ftxui::Terminal::Color support = ftxui::Terminal::ColorSupport();
+  ftxui::Terminal::SetColorSupport(ftxui::Terminal::Color::TrueColor);
+  ftxui::Element frame = frame_source_();
+  ftxui::Render(screen, frame);
+  ftxui::Terminal::SetColorSupport(support);
+
+  const SnapshotFormat format = snapshot_format_for(path);
+  const std::string title =
+      (model.display_name.empty() ? model.buffer.filename()
+                                  : model.display_name) +
+      " - hextui";
+
+  std::ofstream out(path, std::ios::trunc);
+  if (!out) {
+    model.status_message = "cannot open " + path;
+    return;
+  }
+  out << snapshot(screen, format, title);
+  if (!out) {
+    model.status_message = "write failed: " + path;
+    return;
+  }
+
+  model.status_message = std::string("wrote the screen as ") +
+                         snapshot_format_name(format) + " to " + path;
 }
 
 // --------------------------------------------------------------------------
@@ -433,6 +587,10 @@ void HexController::runExCommand(const std::string &line) {
     writeSelection(cmd.argument);
     return;
 
+  case ExKind::Snapshot:
+    writeSnapshot(cmd.argument);
+    return;
+
   case ExKind::Copy: {
     if (!cmd.argument.empty()) {
       ExportFormat format = model.export_format;
@@ -474,37 +632,81 @@ void HexController::runExCommand(const std::string &line) {
   }
 }
 
+void HexController::completeCommand() {
+  const Completion completion =
+      complete_command(model.command_line.text(), model.command_line.caret());
+
+  model.completions.clear();
+  if (completion.empty()) {
+    return;
+  }
+
+  // Insert as far as every candidate agrees. With one match that is the whole
+  // word; with several it advances to the ambiguity and stops, which is where
+  // the next keystroke has to disambiguate anyway.
+  const std::string current =
+      model.command_line.text().substr(completion.begin,
+                                       completion.end - completion.begin);
+  if (completion.insertion.size() > current.size()) {
+    std::string line = model.command_line.text();
+    line.replace(completion.begin, completion.end - completion.begin,
+                 completion.insertion);
+    model.command_line.set(line);
+    model.command_line.setCaret(completion.begin + completion.insertion.size());
+  }
+
+  // A single directory is not finished — a second Tab descends into it — so
+  // it stays on the list rather than looking complete.
+  if (completion.ambiguous()) {
+    model.completions = completion.matches;
+  }
+}
+
 bool HexController::processCommandInput(ftxui::Event const &event) {
   if (event == Event::Escape) {
     model.mode = InputMode::Normal;
-    model.command_input.clear();
+    model.command_line.clear();
+    model.command_history.stopBrowsing();
+    model.completions.clear();
     model.status_message = "";
     return true;
   }
 
   if (event == Event::Return) {
-    const std::string line = model.command_input;
+    const std::string line = model.command_line.text();
     model.mode = InputMode::Normal;
-    model.command_input.clear();
+    model.command_line.clear();
+    model.completions.clear();
+    model.command_history.add(line);
     model.last_command = ":" + line;
     runExCommand(line);
     return true;
   }
 
+  if (event == Event::Tab) {
+    completeCommand();
+    model.command_history.stopBrowsing();
+    return true;
+  }
+
   if (event == Event::Backspace) {
-    while (!model.command_input.empty() &&
-           (static_cast<unsigned char>(model.command_input.back()) & 0xC0) ==
-               0x80) {
-      model.command_input.pop_back();
+    if (!model.command_line.backspace()) {
+      model.mode = InputMode::Normal;
+      model.status_message = "";
     }
-    if (!model.command_input.empty()) {
-      model.command_input.pop_back();
-    }
+    model.command_history.stopBrowsing();
+    model.completions.clear();
+    return true;
+  }
+
+  if (editPrompt(model.command_line, model.command_history, event)) {
     return true;
   }
 
   if (event.is_character()) {
-    model.command_input += event.character();
+    model.command_line.insert(event.character());
+    model.command_history.stopBrowsing();
+    model.completions.clear();
     return true;
   }
 
@@ -568,6 +770,22 @@ bool HexController::processEvent(ftxui::Event const &event) {
 
   // Overlays are modal: they consume every key until dismissed.
   if (model.overlay != Overlay::None) {
+    // The help overlay has pages. Arrows as well as `<` and `>`, because the
+    // angle brackets are shifted on every layout and one of these is easier
+    // to reach than the other depending on which layout you have.
+    if (model.overlay == Overlay::Help && model.help_page_count > 0) {
+      const size_t count = model.help_page_count;
+      if (event == Event::Character('>') || event == Event::ArrowRight ||
+          event == Event::Tab) {
+        model.help_page = (model.help_page + 1) % count;
+        return true;
+      }
+      if (event == Event::Character('<') || event == Event::ArrowLeft) {
+        model.help_page = (model.help_page + count - 1) % count;
+        return true;
+      }
+    }
+
     if (event == Event::Character('?') || event == Event::Escape ||
         event == Event::Character('q') || event == Event::Return ||
         event == Event::Character('#') || event == Event::Character('H')) {
@@ -753,14 +971,18 @@ bool HexController::processEvent(ftxui::Event const &event) {
   // Search and the command line.
   if (event == Event::Character('/')) {
     model.mode = InputMode::Search;
-    model.search_input.clear();
+    model.search_line.clear();
+    model.search_history.stopBrowsing();
+    model.completions.clear();
     model.status_message = "";
     model.move_count = 0;
     return true;
   }
   if (event == Event::Character(':')) {
     model.mode = InputMode::Command;
-    model.command_input.clear();
+    model.command_line.clear();
+    model.command_history.stopBrowsing();
+    model.completions.clear();
     model.status_message = "";
     model.move_count = 0;
     return true;
@@ -883,10 +1105,18 @@ bool HexController::processEvent(ftxui::Event const &event) {
 
   // Structure.
   if (event == Event::Character('s')) {
-    model.side_pane = (model.side_pane == SidePane::Inspector)
-                          ? SidePane::Structure
-                          : SidePane::Inspector;
+    model.side_pane = (model.side_pane == SidePane::Structure)
+                          ? SidePane::Inspector
+                          : SidePane::Structure;
     model.last_command = "s";
+    updated = true;
+  }
+  // The whole file as one picture, in the same pane.
+  if (event == Event::Character('P')) {
+    model.side_pane = (model.side_pane == SidePane::Picture)
+                          ? SidePane::Inspector
+                          : SidePane::Picture;
+    model.last_command = "P";
     updated = true;
   }
   // Three spellings of the same two motions. `[` and `]` are the vim-shaped

@@ -142,3 +142,60 @@ TEST(loading_a_missing_sidecar_is_not_an_error_worth_reporting) {
   CHECK(sidecar.empty());
   CHECK(!load_sidecar("", sidecar));
 }
+
+// Search patterns ride along in the same file. A pattern that found something
+// in this binary is a finding about this binary, so it belongs beside the
+// notes rather than in one global list.
+TEST(sidecar_round_trips_search_history) {
+  Sidecar original;
+  original.searches.push_back("de ad be ef");
+  original.searches.push_back("\"PNG\"");
+  original.searches.push_back("4f ?? 4f");
+
+  const std::string text = format_sidecar(original, "/tmp/thing.bin");
+  const Sidecar parsed = parse_sidecar(text);
+
+  CHECK_EQ(parsed.searches.size(), size_t{3});
+  CHECK_EQ(parsed.searches[0], std::string("de ad be ef"));
+  CHECK_EQ(parsed.searches[1], std::string("\"PNG\""));
+  CHECK_EQ(parsed.searches[2], std::string("4f ?? 4f"));
+  CHECK_EQ(format_sidecar(parsed, "/tmp/thing.bin"), text);
+}
+
+// A `#` inside a pattern is data, not the start of a comment.
+TEST(sidecar_search_patterns_may_contain_a_hash) {
+  Sidecar original;
+  original.searches.push_back("\"tag#1\"");
+
+  const Sidecar parsed = parse_sidecar(format_sidecar(original, "f"));
+  CHECK_EQ(parsed.searches.size(), size_t{1});
+  CHECK_EQ(parsed.searches[0], std::string("\"tag#1\""));
+}
+
+TEST(sidecar_caps_the_search_history) {
+  Sidecar original;
+  for (size_t i = 0; i < kSidecarSearchLimit + 10; ++i) {
+    original.searches.push_back("pattern" + std::to_string(i));
+  }
+
+  const Sidecar parsed = parse_sidecar(format_sidecar(original, "f"));
+  CHECK_EQ(parsed.searches.size(), kSidecarSearchLimit);
+  // The newest survive; the oldest fall off the front.
+  CHECK_EQ(parsed.searches.back(),
+           "pattern" + std::to_string(kSidecarSearchLimit + 9));
+}
+
+// A sidecar holding nothing but searches is still worth writing.
+TEST(sidecar_with_only_searches_is_not_empty) {
+  Sidecar sidecar;
+  sidecar.searches.push_back("de ad");
+  CHECK(!sidecar.empty());
+}
+
+// Old sidecars have no `search` lines, and an older hextui ignores the ones
+// this version writes: the 1.0.0 promise about the format cuts both ways.
+TEST(sidecar_without_searches_still_loads) {
+  const Sidecar parsed = parse_sidecar("mark a 7\nnote 0 7 sig\n");
+  CHECK(parsed.searches.empty());
+  CHECK_EQ(parsed.marks.at('a'), size_t{7});
+}

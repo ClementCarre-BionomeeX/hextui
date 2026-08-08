@@ -36,6 +36,11 @@ private:
   ftxui::Element formatInspector(size_t index);
   ftxui::Element diffRow(size_t index);
   ftxui::Element formatStructure(size_t index);
+  ftxui::Element picturePane();
+
+  // Reflected from the last frame, so the picture can be built at whatever
+  // size the pane turned out to be.
+  ftxui::Box picture_box_;
   ftxui::Element formatRuler();
   ftxui::Element entropyCell(size_t row_start, size_t length);
   ftxui::Element minimapCell(size_t row_index);

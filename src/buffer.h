@@ -1,7 +1,10 @@
 #pragma once
 
+#include "mapping.h"
 #include "reader.h"
 #include "search.h"
+
+#include <memory>
 
 #include <atomic>
 #include <condition_variable>
@@ -61,11 +64,12 @@ public:
   bool findNext(size_t from, const SearchPattern &pattern, size_t &out) const;
   bool findPrev(size_t from, const SearchPattern &pattern, size_t &out) const;
 
-  // Start offsets of matches overlapping [start, start + length), taken from
-  // the resident window only: this runs on every frame to tint what is
-  // on-screen and must not touch the disk.
-  std::vector<size_t> matchesInWindow(size_t start, size_t length,
-                                      const SearchPattern &pattern) const;
+  // Matches overlapping [start, start + length), taken from the resident
+  // window only: this runs on every frame to tint what is on-screen and must
+  // not touch the disk. Ranges rather than starts, because a regex match has
+  // no width the caller could assume.
+  std::vector<ByteRange> matchesInWindow(size_t start, size_t length,
+                                         const SearchPattern &pattern) const;
 
   // Reads straight from the file, regardless of what is resident. For export
   // and for one-off inspection; it touches the disk, so not per frame.
@@ -90,11 +94,28 @@ private:
   void checkChunksLocked(size_t new_position, bool force = false);
   void refreshFileSizeLocked();
 
+  // Bytes from the file, from wherever they are coming from: the mapping when
+  // there is one, the resident window otherwise. Returns how many were
+  // copied, which may be fewer than asked for at the end of the file or --
+  // on the windowed path -- outside what is loaded.
+  size_t readLocked(size_t offset, uint8_t *dst, size_t n) const;
+
+  void remapLocked();
+
   // Scan for the first/last match whose start lies in [begin, end).
   bool scanForward(size_t begin, size_t end, const SearchPattern &pattern,
                    size_t &out) const;
   bool scanBackward(size_t begin, size_t end, const SearchPattern &pattern,
                     size_t &out) const;
+
+  // The same, for a `re:` pattern. Separate because a regex has no fixed
+  // width: the blocks overlap by the engine's maximum match instead, and the
+  // backward case is a forward pass that keeps the last hit rather than a
+  // scan from the far end.
+  bool scanForwardRegex(size_t begin, size_t end, const SearchPattern &pattern,
+                        size_t &out) const;
+  bool scanBackwardRegex(size_t begin, size_t end, const SearchPattern &pattern,
+                         size_t &out) const;
 
   void watchFileChanges();
   // Returns false if the file has not changed; updates last_write_time_ if it
@@ -113,6 +134,17 @@ private:
   int wake_fd_ = -1;
 
   // Guarded by mutex_.
+  //
+  // The whole file, mapped, when the platform and the file allow it. Held by
+  // shared_ptr so a whole-file pass can keep the mapping it started with
+  // alive across a reload rather than having the ground move under it.
+  // Null when mapping was not possible, and then `data_` below is the only
+  // source of bytes.
+  std::shared_ptr<FileMapping> mapping_;
+
+  // The three-chunk window. Unused, and left empty, whenever `mapping_` is
+  // live: the kernel's page cache does this job better than the arithmetic
+  // that used to live here.
   std::vector<uint8_t> data_;
   size_t absolute_cursor_ = 0; // Absolute cursor in file
   size_t chunk_size_ = 1024;

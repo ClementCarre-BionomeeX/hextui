@@ -734,6 +734,17 @@ Structure apply_ksy(const KsySpec &spec, const BlockReader &read,
   return structure;
 }
 
+namespace {
+// Set once from the config file, before anything reads the paths. The
+// environment is looked up first regardless, so `HEXTUI_FORMATS=… hextui f`
+// still overrides the file for one run.
+std::string configured_formats_directory;
+} // namespace
+
+void set_formats_directory(const std::string &directory) {
+  configured_formats_directory = directory;
+}
+
 std::vector<std::string> ksy_search_paths() {
   std::vector<std::string> paths;
 
@@ -741,6 +752,10 @@ std::vector<std::string> ksy_search_paths() {
     if (*override_path != '\0') {
       paths.emplace_back(override_path);
     }
+  }
+
+  if (!configured_formats_directory.empty()) {
+    paths.push_back(configured_formats_directory);
   }
 
   if (const char *xdg = std::getenv("XDG_CONFIG_HOME")) {

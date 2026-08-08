@@ -1,5 +1,7 @@
 #include "hex_model.h"
 #include "magic.h"
+#include "snapshot.h"
+#include "theme.h"
 
 #include <algorithm>
 #include <bit>
@@ -15,6 +17,29 @@ HexModel::HexModel(const std::string &filename, ftxui::ScreenInteractive &screen
   loadNotes();
 }
 
+void HexModel::applyConfig(const Config &loaded) {
+  config = loaded;
+
+  columns = loaded.columns;
+  word_size = loaded.words;
+  colour_bytes = loaded.colour;
+  show_entropy = loaded.entropy;
+  show_minimap = loaded.minimap;
+  endianness = loaded.endianness;
+  number_base = loaded.base;
+  export_format = loaded.export_format;
+
+  // Not silently: a setting that could not be used is worth a line in the
+  // status bar, or it looks like the file was ignored altogether.
+  if (!loaded.warnings.empty()) {
+    status_message = "config: " + loaded.warnings.front();
+    if (loaded.warnings.size() > 1) {
+      status_message += "  (+" + std::to_string(loaded.warnings.size() - 1) +
+                        " more)";
+    }
+  }
+}
+
 void HexModel::loadNotes() {
   sidecar_path = sidecar_path_for(buffer.filename());
 
@@ -27,12 +52,14 @@ void HexModel::loadNotes() {
   for (const auto &entry : sidecar.marks) {
     marks.set(entry.first, entry.second);
   }
+  search_history.replace(sidecar.searches);
 }
 
 bool HexModel::saveNotes(std::string &error) {
   Sidecar sidecar;
   sidecar.marks = marks.all();
   sidecar.notes = notes;
+  sidecar.searches = search_history.entries();
   return save_sidecar(sidecar_path, sidecar, buffer.filename(), error);
 }
 
@@ -169,6 +196,37 @@ void HexModel::refreshMinimap(size_t rows) {
   minimap_rows = rows;
   minimap_file_size = size;
   minimap = build_minimap(buffer.blockReader(), size, rows);
+}
+
+void HexModel::refreshPicture(size_t side) {
+  const size_t size = buffer.fileSize();
+  if (side == picture_side && size == picture_file_size && !picture.empty()) {
+    return;
+  }
+  picture_side = side;
+  picture_file_size = size;
+
+  // The picture draws in the same five byte classes the hex pane does, so
+  // that a colour means the same thing in both. Resolved from the theme here
+  // rather than in picture.cpp, which has no business knowing about FTXUI.
+  const auto rgb = [this](const std::string &name, ftxui::Color fallback) {
+    PictureColours::Rgb out;
+    const ftxui::Color colour = colour_or(name, fallback);
+    if (!colour_to_rgb(colour, /*background=*/false, out.red, out.green,
+                       out.blue)) {
+      out = {0x80, 0x80, 0x80};
+    }
+    return out;
+  };
+
+  PictureColours colours;
+  colours.zero = rgb(config.theme.zero, ftxui::Color::GrayDark);
+  colours.whitespace = rgb(config.theme.whitespace, ftxui::Color::Green);
+  colours.printable = rgb(config.theme.printable, ftxui::Color::Cyan);
+  colours.control = rgb(config.theme.control, ftxui::Color::Magenta);
+  colours.high = rgb(config.theme.high, ftxui::Color::Yellow);
+
+  picture = build_picture(buffer.blockReader(), size, side, colours);
 }
 
 bool HexModel::selectionRange(size_t &begin, size_t &end) const {

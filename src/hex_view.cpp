@@ -25,21 +25,22 @@ std::string to_hex(size_t value, int width) {
 bool is_printable_ascii(uint8_t byte) { return byte >= 32 && byte <= 126; }
 
 // Colour scheme borrowed from hexyl: once you have seen it, the structure of a
-// file is visible before you read a single value.
-Color byte_colour(uint8_t byte) {
+// file is visible before you read a single value. Every colour is a name the
+// config file may replace; the fallback here is what ships.
+Color byte_colour(const Theme &theme, uint8_t byte) {
   if (byte == 0x00) {
-    return Color::GrayDark; // Padding and holes.
+    return colour_or(theme.zero, Color::GrayDark); // Padding and holes.
   }
   if (byte == 0x20 || (byte >= 0x09 && byte <= 0x0D)) {
-    return Color::Green; // Whitespace.
+    return colour_or(theme.whitespace, Color::Green);
   }
   if (byte >= 0x21 && byte <= 0x7E) {
-    return Color::Cyan; // Printable ASCII.
+    return colour_or(theme.printable, Color::Cyan);
   }
   if (byte < 0x20 || byte == 0x7F) {
-    return Color::Magenta; // Control bytes.
+    return colour_or(theme.control, Color::Magenta);
   }
-  return Color::Yellow; // Anything with the high bit set.
+  return colour_or(theme.high, Color::Yellow); // The high bit set.
 }
 
 // Each of these renders one inspector row, or a placeholder when the file does
@@ -138,17 +139,17 @@ const char *entropy_glyph(double level) {
   return kBlocks[index];
 }
 
-Color entropy_colour(double level) {
+Color entropy_colour(const Theme &theme, double level) {
   if (level >= 0.90) {
-    return Color::Red; // Compressed or encrypted.
+    return colour_or(theme.entropy_high, Color::Red); // Compressed, encrypted.
   }
   if (level >= 0.65) {
-    return Color::Yellow;
+    return colour_or(theme.entropy_mid, Color::Yellow);
   }
   if (level >= 0.30) {
-    return Color::Green; // Text-ish.
+    return colour_or(theme.entropy_low, Color::Green); // Text-ish.
   }
-  return Color::GrayDark; // Padding.
+  return colour_or(theme.entropy_flat, Color::GrayDark); // Padding.
 }
 
 } // namespace
@@ -184,7 +185,8 @@ bool HexView::isInCursorField(size_t abs_pos) const {
 
 Element HexView::decorateByte(Element element, uint8_t byte,
                               size_t abs_pos) const {
-  element = element | color(model.colour_bytes ? byte_colour(byte)
+  const Theme &theme = model.config.theme;
+  element = element | color(model.colour_bytes ? byte_colour(theme, byte)
                                                : Color::White);
   // Least specific first, so the more urgent styling wins the pixel: the
   // enclosing field, then a difference, then the selection, then a search
@@ -195,16 +197,19 @@ Element HexView::decorateByte(Element element, uint8_t byte,
   // An annotated range is dim-tinted: present enough to see the extent of what
   // you wrote down, quiet enough not to fight the search and diff colours.
   if (model.noteAt(abs_pos) != nullptr) {
-    element = element | bgcolor(Color::Purple);
+    element = element | bgcolor(colour_or(theme.note, Color::Purple));
   }
   if (isDifferent(abs_pos)) {
-    element = element | bgcolor(Color::Red) | color(Color::White);
+    element = element | bgcolor(colour_or(theme.diff, Color::Red)) |
+              color(Color::White);
   }
   if (isSelected(abs_pos)) {
-    element = element | bgcolor(Color::Blue) | color(Color::White);
+    element = element | bgcolor(colour_or(theme.selection, Color::Blue)) |
+              color(Color::White);
   }
   if (isMatch(abs_pos)) {
-    element = element | bgcolor(Color::YellowLight) | color(Color::Black);
+    element = element | bgcolor(colour_or(theme.match, Color::YellowLight)) |
+              color(Color::Black);
   }
   if (abs_pos == model.buffer.getAbsoluteCursor()) {
     element = element | inverted;
@@ -314,6 +319,85 @@ Element HexView::diffRow(size_t index) {
          color(same ? Color::Green : Color::Red);
 }
 
+// The whole file, drawn along a Hilbert curve in half-block characters.
+//
+// A half block is two picture rows in one terminal row: the glyph's upper
+// half takes the foreground colour and its lower half the background, which
+// doubles the vertical resolution for free and makes the cells square-ish
+// rather than twice as tall as they are wide.
+Element HexView::picturePane() {
+  const int width = picture_box_.x_max - picture_box_.x_min + 1;
+  const int height = picture_box_.y_max - picture_box_.y_min + 1;
+
+  // Two rows of picture per row of text, less the border and the caption.
+  const int usable_rows = height - 4;
+  const size_t limit =
+      (width <= 2 || usable_rows <= 1)
+          ? 0
+          : std::min(static_cast<size_t>(width - 2),
+                     static_cast<size_t>(usable_rows) * 2);
+  const size_t side = picture_side_for(limit);
+
+  if (side == 0) {
+    // The box is reflected from the previous frame; on the very first one
+    // there is no size yet. Asking for another settles it, exactly as the
+    // viewport does.
+    model.screen.PostEvent(Event::Custom);
+    return window(text(" Picture ") | bold, text(" measuring…") | dim);
+  }
+
+  model.refreshPicture(side);
+  const Picture &picture = model.picture;
+  if (picture.empty()) {
+    return window(text(" Picture ") | bold, text(" (empty file)") | dim);
+  }
+
+  size_t cursor_x = 0, cursor_y = 0;
+  const bool have_cursor = picture_cell_for(
+      picture, model.buffer.getAbsoluteCursor(), cursor_x, cursor_y);
+
+  Elements rows;
+  for (size_t y = 0; y + 1 < picture.side; y += 2) {
+    Elements cells;
+    for (size_t x = 0; x < picture.side; ++x) {
+      const PictureCell &top = picture.at(x, y);
+      const PictureCell &bottom = picture.at(x, y + 1);
+
+      Color top_colour = top.blank()
+                             ? Color::Default
+                             : Color::RGB(top.red, top.green, top.blue);
+      Color bottom_colour =
+          bottom.blank() ? Color::Default
+                         : Color::RGB(bottom.red, bottom.green, bottom.blue);
+
+      // Where the cursor is matters more than what colour that cell was.
+      // Explicit RGB rather than Color::White: every other cell in the grid
+      // is truecolor, and a palette entry here would be whatever the terminal
+      // theme happens to call white, which may be one of the byte classes.
+      if (have_cursor && cursor_x == x) {
+        if (cursor_y == y) {
+          top_colour = Color::RGB(255, 255, 255);
+        } else if (cursor_y == y + 1) {
+          bottom_colour = Color::RGB(255, 255, 255);
+        }
+      }
+
+      cells.push_back(text("▀") | color(top_colour) | bgcolor(bottom_colour));
+    }
+    rows.push_back(hbox(std::move(cells)));
+  }
+
+  std::ostringstream caption;
+  caption << " " << picture.side << "x" << picture.side << ", "
+          << picture.bytes_per_cell << " bytes a cell";
+
+  rows.push_back(text(""));
+  rows.push_back(text(caption.str()) | dim);
+  rows.push_back(text(" ▀ cursor in white · colours as the dump") | dim);
+
+  return window(text(" Picture ") | bold, vbox(std::move(rows)));
+}
+
 Element HexView::formatStructure(size_t index) {
   if (model.structure.empty()) {
     return window(text("Structure:") | bold,
@@ -412,8 +496,8 @@ Element HexView::minimapCell(size_t row_index) {
   const bool has_cursor =
       cursor >= cell.offset && cursor < cell.offset + cell.length;
 
-  Element element =
-      text(entropy_glyph(cell.entropy)) | color(entropy_colour(cell.entropy));
+  Element element = text(entropy_glyph(cell.entropy)) |
+                    color(entropy_colour(model.config.theme, cell.entropy));
   if (on_screen) {
     element = element | bgcolor(Color::GrayDark);
   }
@@ -500,7 +584,8 @@ Element HexView::entropyCell(size_t row_start, size_t length) {
   }
 
   const double level = shannon_entropy(scratch, got);
-  return text(entropy_glyph(level)) | color(entropy_colour(level));
+  return text(entropy_glyph(level)) |
+         color(entropy_colour(model.config.theme, level));
 }
 
 std::vector<Element> HexView::generate_content() {
@@ -519,11 +604,9 @@ std::vector<Element> HexView::generate_content() {
   match_base_ = model.viewport_offset;
   match_mask_.assign(visible, false);
   if (model.pattern.valid()) {
-    const size_t width = model.pattern.size();
-    for (size_t hit :
+    for (const ByteRange &hit :
          model.buffer.matchesInWindow(match_base_, visible, model.pattern)) {
-      for (size_t i = 0; i < width; ++i) {
-        const size_t pos = hit + i;
+      for (size_t pos = hit.begin; pos < hit.end; ++pos) {
         if (pos >= match_base_ && pos - match_base_ < match_mask_.size()) {
           match_mask_[pos - match_base_] = true;
         }
@@ -647,26 +730,57 @@ std::string HexView::generate_infobar() {
 }
 
 Element HexView::helpOverlay() {
-  const size_t width = keymap_key_width();
+  // Split against the terminal we actually have: two rows for the window's
+  // border, two for the blank line and the closing hint, and one of slack so
+  // a page never sits flush against the edge.
+  const int height = model.screen.dimy();
+  const size_t room = height > 9 ? static_cast<size_t>(height - 5) : 6;
+
+  const std::vector<HelpPage> pages = paginate_help(help_pages(), room);
+  if (pages.empty()) {
+    return window(text(" Help ") | bold, text(" nothing to show"));
+  }
+  // The controller wraps `<` and `>` around this.
+  model.help_page_count = pages.size();
+
+  const size_t index = model.help_page % pages.size();
+  const HelpPage &page = pages[index];
+  const size_t width = help_left_width(page);
 
   Elements lines;
-  for (const auto &section : keymap()) {
+  for (const HelpSection &section : page.sections) {
     if (!lines.empty()) {
       lines.push_back(text(""));
     }
-    lines.push_back(text(section.title) | bold | color(Color::Yellow));
-    for (const auto &binding : section.bindings) {
+    if (!section.title.empty()) {
+      lines.push_back(text(section.title) | bold | color(Color::Yellow));
+    }
+    for (const HelpRow &row : section.rows) {
+      if (row.isProse()) {
+        // Indented to the same margin as the descriptions beside it, so a
+        // paragraph and a table on the same page share a left edge.
+        lines.push_back(text("  " + row.right));
+        continue;
+      }
       lines.push_back(
-          hbox({text("  " + binding.keys +
-                     std::string(width - binding.keys.size() + 2, ' ')) |
+          hbox({text("  " + row.left +
+                     std::string(width - row.left.size() + 2, ' ')) |
                     color(Color::Cyan),
-                text(binding.description)}));
+                text(row.right)}));
     }
   }
+
   lines.push_back(text(""));
   lines.push_back(text("  ? or Esc to close") | dim);
 
-  return window(text(" Keys ") | bold, vbox(lines)) | clear_under | center;
+  // The page indicator lives in the title, not at the foot. The foot is the
+  // first thing to be clipped when a page is taller than the terminal, and
+  // the one line that must survive is the one saying other pages exist.
+  const std::string heading =
+      " " + page.title + "   < > " + std::to_string(index + 1) + "/" +
+      std::to_string(pages.size()) + " ";
+
+  return window(text(heading) | bold, vbox(lines)) | clear_under | center;
 }
 
 Element HexView::marksOverlay() {
@@ -782,19 +896,54 @@ Element HexView::statusLine() {
   if (model.mode == InputMode::Search || model.mode == InputMode::Command) {
     const bool searching = (model.mode == InputMode::Search);
     const std::string sigil = searching ? " /" : " :";
-    const std::string &buffer_text =
-        searching ? model.search_input : model.command_input;
+    const LineEditor &line =
+        searching ? model.search_line : model.command_line;
     const std::string hint =
-        searching ? " hex bytes, or \"text\" " : " :0x1f4  :w out.bin  :q ";
+        searching ? " hex bytes, \"text\" or re:<expr> "
+                  : " Tab completes  ↑ recalls ";
 
-    return hbox({
-               text(sigil) | color(Color::Yellow) | bold,
-               text(buffer_text),
-               text("_") | blink,
-               filler(),
-               text(hint) | dim,
-           }) |
-           size(HEIGHT, EQUAL, 1) | border;
+    // The caret sits *in* the text now, so the line is drawn in three pieces
+    // with the character under it inverted. An empty tail still needs a cell
+    // to invert, or the caret vanishes at the end of the line.
+    const std::string before = line.text().substr(0, line.caret());
+    std::string under = " ";
+    std::string after;
+    if (line.caret() < line.text().size()) {
+      size_t next = line.caret() + 1;
+      while (next < line.text().size() &&
+             (static_cast<unsigned char>(line.text()[next]) & 0xC0) == 0x80) {
+        ++next;
+      }
+      under = line.text().substr(line.caret(), next - line.caret());
+      after = line.text().substr(next);
+    }
+
+    Element prompt = hbox({
+                         text(sigil) | color(Color::Yellow) | bold,
+                         text(before),
+                         text(under) | inverted,
+                         text(after),
+                         filler(),
+                         text(hint) | dim,
+                     }) |
+                     size(HEIGHT, EQUAL, 1) | border;
+
+    // Tab found several candidates: show them rather than beeping.
+    if (!model.completions.empty()) {
+      std::string joined;
+      for (const std::string &candidate : model.completions) {
+        if (!joined.empty()) {
+          joined += "  ";
+        }
+        joined += candidate;
+        if (joined.size() > 300) { // One line's worth is a hint, not a listing.
+          joined += " …";
+          break;
+        }
+      }
+      return vbox({text(" " + joined) | dim | size(HEIGHT, EQUAL, 1), prompt});
+    }
+    return prompt;
   }
 
   std::ostringstream command_info;
@@ -893,9 +1042,18 @@ Element HexView::render() {
   title.push_back(filler());
 
   const size_t cursor = model.buffer.getAbsoluteCursor();
-  Element side = (model.side_pane == SidePane::Structure)
-                     ? formatStructure(cursor)
-                     : formatInspector(cursor);
+  Element side;
+  switch (model.side_pane) {
+  case SidePane::Structure:
+    side = formatStructure(cursor);
+    break;
+  case SidePane::Picture:
+    side = picturePane();
+    break;
+  case SidePane::Inspector:
+    side = formatInspector(cursor);
+    break;
+  }
 
   Element main = vbox(Elements{
       // Top info bar with the file name and what we think it is.
@@ -907,7 +1065,8 @@ Element HexView::render() {
               size(WIDTH, EQUAL, static_cast<int>(viewerwidth)) |
               reflect(model.content_box_),
           separator(),
-          side | size(WIDTH, GREATER_THAN, 40) | flex,
+          side | size(WIDTH, GREATER_THAN, 40) | flex |
+              reflect(picture_box_),
       }) | flex,
 
       statusLine(),

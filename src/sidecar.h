@@ -27,8 +27,23 @@ struct Sidecar {
   std::map<char, size_t> marks;
   std::vector<Note> notes; // Kept sorted by `begin`.
 
-  bool empty() const { return marks.empty() && notes.empty(); }
+  // Search patterns typed at this file, oldest first. Kept here rather than in
+  // one global list because the pattern that found something in this binary is
+  // a finding about *this* binary.
+  std::vector<std::string> searches;
+
+  bool empty() const {
+    return marks.empty() && notes.empty() && searches.empty();
+  }
 };
+
+// How many search patterns a sidecar keeps. Old ones fall off the front.
+constexpr size_t kSidecarSearchLimit = 32;
+
+// Where notes go when neither HEXTUI_NOTES nor the usual XDG paths should
+// decide it. Set once from the config file at startup; the environment is
+// still consulted first.
+void set_notes_directory(const std::string &directory);
 
 // The file that holds `file`'s notes, or "" when there is nowhere to put it.
 // Named after the file with a hash of its absolute path, so two files with the

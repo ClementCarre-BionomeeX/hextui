@@ -1,5 +1,7 @@
 #include "keymap.h"
 
+#include "helppages.h"
+
 #include <algorithm>
 #include <sstream>
 
@@ -21,7 +23,21 @@ const std::vector<KeySection> &keymap() {
       {"Search",
        {
            {"/", "search for bytes or text"},
+           {"/re:<expr>", "search with a regular expression"},
+           {"? then < >", "the regex tutorial and cheat sheet"},
            {"n N", "next / previous match"},
+       }},
+      // Key names here are ASCII on purpose: both renderers pad this column by
+      // byte count, so an arrow glyph would misalign every row beside it.
+      {"At the / and : prompt",
+       {
+           {"Left Right", "move the caret"},
+           {"Ctrl-Left/Right", "move by words"},
+           {"Ctrl-A Ctrl-E", "start / end of the line"},
+           {"Up Down", "recall what you typed before"},
+           {"Tab", "complete a command or a file name"},
+           {"Ctrl-W", "delete the word before the caret"},
+           {"Ctrl-U Ctrl-K", "delete to the start / end"},
        }},
       {"Marks and jumps",
        {
@@ -33,6 +49,7 @@ const std::vector<KeySection> &keymap() {
       {"Structure",
        {
            {"s", "structure pane instead of the inspector"},
+           {"P", "the whole file as one picture"},
            {"f F, ) (, ] [", "next / previous field boundary"},
            {":ksy <file>", "apply a Kaitai Struct schema"},
        }},
@@ -55,6 +72,7 @@ const std::vector<KeySection> &keymap() {
            {":set columns=8", "set columns, or words=<n>"},
            {":w <file>", "write the selection out"},
            {":copy <fmt>", "copy as hex, c, python or base64"},
+           {":export <f>", "write the screen out as HTML or SVG"},
            {":hash", "digests, same as #"},
            {":verify", "check the checksums the file declares"},
            {":note <text>", "annotate the selection"},
@@ -167,25 +185,107 @@ std::string manpage(const std::string &version) {
 
   out << ".SH SEARCH\n"
       << "The\n.B /\nquery line accepts hex bytes\n"
-      << "(\\fIde ad be ef\\fR), single-byte wildcards (\\fI4f ?? 4f\\fR) or\n"
-      << "quoted text (\\fI\"PNG\"\\fR). Searching covers the whole file and\n"
-      << "wraps at the ends.\n"
+      << "(\\fIde ad be ef\\fR), single-byte wildcards (\\fI4f ?? 4f\\fR),\n"
+      << "quoted text (\\fI\"PNG\"\\fR) or a regular expression prefixed with\n"
+      << "\\fBre:\\fR (\\fIre:https?://[a-z./]+\\fR). Searching covers the\n"
+      << "whole file and wraps at the ends.\n"
+      << ".PP\n"
+      << "The dialect runs over raw bytes, and is the one the\n.B ?\n"
+      << "overlay documents -- both are generated from the same table, so\n"
+      << "neither can describe syntax the other does not have.\n";
+
+  for (const HelpRow &row : regex_syntax()) {
+    out << ".TP\n.B " << roff_escape(row.left) << "\n"
+        << roff_escape(row.right) << "\n";
+  }
+
+  out << ".PP\n"
+      << "Some expressions worth stealing:\n";
+  for (const HelpRow &row : regex_examples()) {
+    out << ".TP\n.B " << roff_escape(row.left) << "\n"
+        << roff_escape(row.right) << "\n";
+  }
+
+  out << ".PP\n"
+      << "There are no backreferences and no lookaround. That is deliberate:\n"
+      << "without them the matcher is linear in the size of the file, so no\n"
+      << "pattern -- however badly written -- can make hextui hang on a file\n"
+      << "someone else produced. A single match is capped at 4096 bytes.\n"
       << ".SH STRUCTURE\n"
       << "For PNG, JPEG, GIF, ELF, ZIP, RIFF and BMP, hextui follows the\n"
       << "container's own lengths through the file and names the field under\n"
       << "the cursor. Further formats can be described in Kaitai Struct\n"
       << ".RI ( .ksy )\n"
       << "files; see FILES.\n"
+      << ".SH EXPORTING\n"
+      << ".B :export file.html\n"
+      << "writes the screen itself out, colours and all, as a standalone\n"
+      << "document with nothing to fetch. An\n.I .svg\n"
+      << "name produces SVG instead. This is the picture, not the bytes:\n"
+      << ".B :w\n"
+      << "and\n.B :copy\n"
+      << "are the ones that write out what you selected. A terminal\n"
+      << "screenshot cannot be searched and a bug report with the field tree\n"
+      << "in it is worth more than one without.\n"
+      << ".SH CONFIGURATION\n"
+      << "An optional YAML file sets the defaults. Absent is the normal case;\n"
+      << "present but wrong is not, so an unknown key or an unusable value is\n"
+      << "reported in the status bar rather than ignored.\n"
+      << ".PP\n"
+      << ".EX\n"
+      << "columns: 4        # groups per row\n"
+      << "words: 4          # bytes per group\n"
+      << "colour: true      # colour bytes by class\n"
+      << "entropy: false    # show the entropy ribbon\n"
+      << "minimap: false    # show the minimap\n"
+      << "mmap: true        # map files instead of reading a window\n"
+      << "endian: little    # or big\n"
+      << "base: decimal     # or hex, binary, octal\n"
+      << "export: hex       # or c, python, base64\n"
+      << "formats: ~/schemas\n"
+      << "notes: ~/notes\n"
+      << "theme:\n"
+      << "  zero: graydark\n"
+      << "  whitespace: green\n"
+      << "  printable: cyan\n"
+      << "  control: magenta\n"
+      << "  high: yellow\n"
+      << "  note: purple\n"
+      << "  diff: red\n"
+      << "  selection: blue\n"
+      << "  match: yellowlight\n"
+      << "  entropy_high: red\n"
+      << "  entropy_mid: yellow\n"
+      << "  entropy_low: green\n"
+      << "  entropy_flat: graydark\n"
+      << ".EE\n"
+      << ".PP\n"
+      << "Colours are the usual names -- black, blue, bluelight, cyan,\n"
+      << "cyanlight, green, greenlight, graydark, graylight, magenta,\n"
+      << "magentalight, purple, red, redlight, white, yellow, yellowlight,\n"
+      << "default -- or an explicit \\fB#rrggbb\\fR.\n"
       << ".SH FILES\n"
+      << ".TP\n.I $XDG_CONFIG_HOME/hextui/config.yaml\n"
+      << "Settings; see CONFIGURATION.\n"
       << ".TP\n.I $XDG_CONFIG_HOME/hextui/formats/*.ksy\n"
       << "Kaitai Struct schemas, matched against a file by extension.\n"
       << ".TP\n.I $XDG_DATA_HOME/hextui/notes/\n"
-      << "Marks and annotations, one file per file inspected.\n"
+      << "Marks, annotations and past search patterns, one file per file\n"
+      << "inspected.\n"
       << ".SH ENVIRONMENT\n"
+      << "Each of these wins over the config file, so a one-off override on\n"
+      << "the command line does what it looks like it does.\n"
+      << ".TP\n.B HEXTUI_CONFIG\n"
+      << "Path to the config file, replacing the location above.\n"
       << ".TP\n.B HEXTUI_FORMATS\n"
       << "Directory searched for .ksy schemas before the ones above.\n"
       << ".TP\n.B HEXTUI_NOTES\n"
       << "Directory holding marks and annotations.\n"
+      << ".TP\n.B HEXTUI_NO_MMAP\n"
+      << "Set to anything but 0 to read files a window at a time instead of\n"
+      << "mapping them. Mapping is the default and is what makes jumping\n"
+      << "about a large file free; turn it off if the filesystem behaves\n"
+      << "oddly under mmap.\n"
       << ".SH EXIT STATUS\n"
       << "0 on success, 1 if the file cannot be opened.\n";
 
