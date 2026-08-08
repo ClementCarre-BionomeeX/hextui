@@ -71,6 +71,7 @@ add_library(hextui_core STATIC
   src/regexp.cpp
   src/search.cpp
   src/sidecar.cpp
+  src/snapshot.cpp
   src/spool.cpp
   src/structure.cpp
   src/theme.cpp

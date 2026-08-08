@@ -26,7 +26,11 @@ private:
 
 public:
   HexViewer(const std::string &filename, ScreenInteractive &screen)
-      : model(filename, screen), controller(model), view(model) {}
+      : model(filename, screen), controller(model), view(model) {
+    // `:export` needs a frame to write out. This is the only thing that owns
+    // both halves, so it is the only thing that can join them.
+    controller.setFrameSource([this] { return view.render(); });
+  }
 
   // Throws if the second file cannot be read, which main() reports like any
   // other startup failure.

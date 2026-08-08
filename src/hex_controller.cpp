@@ -2,6 +2,7 @@
 #include "clipboard.h"
 #include "complete.h"
 #include "excmd.h"
+#include "snapshot.h"
 
 #include <algorithm>
 #include <fstream>
@@ -395,6 +396,48 @@ void HexController::writeSelection(const std::string &path) {
   model.selecting = false;
 }
 
+void HexController::writeSnapshot(const std::string &path) {
+  if (!frame_source_) {
+    model.status_message = "nothing to export from"; // No view attached.
+    return;
+  }
+
+  // Render into a screen of our own rather than reading the live one: the
+  // status line is about to say "wrote ...", and a snapshot showing that
+  // message would be a picture of the export rather than of the file.
+  const int width = model.screen.dimx();
+  const int height = model.screen.dimy();
+  if (width <= 0 || height <= 0) {
+    model.status_message = "the screen has no size yet";
+    return;
+  }
+
+  ftxui::Screen screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(width),
+                                               ftxui::Dimension::Fixed(height));
+  ftxui::Element frame = frame_source_();
+  ftxui::Render(screen, frame);
+
+  const SnapshotFormat format = snapshot_format_for(path);
+  const std::string title =
+      (model.display_name.empty() ? model.buffer.filename()
+                                  : model.display_name) +
+      " - hextui";
+
+  std::ofstream out(path, std::ios::trunc);
+  if (!out) {
+    model.status_message = "cannot open " + path;
+    return;
+  }
+  out << snapshot(screen, format, title);
+  if (!out) {
+    model.status_message = "write failed: " + path;
+    return;
+  }
+
+  model.status_message = std::string("wrote the screen as ") +
+                         snapshot_format_name(format) + " to " + path;
+}
+
 // --------------------------------------------------------------------------
 // The `:` command line
 // --------------------------------------------------------------------------
@@ -527,6 +570,10 @@ void HexController::runExCommand(const std::string &line) {
 
   case ExKind::Write:
     writeSelection(cmd.argument);
+    return;
+
+  case ExKind::Snapshot:
+    writeSnapshot(cmd.argument);
     return;
 
   case ExKind::Copy: {

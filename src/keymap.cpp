@@ -68,6 +68,7 @@ const std::vector<KeySection> &keymap() {
            {":set columns=8", "set columns, or words=<n>"},
            {":w <file>", "write the selection out"},
            {":copy <fmt>", "copy as hex, c, python or base64"},
+           {":export <f>", "write the screen out as HTML or SVG"},
            {":hash", "digests, same as #"},
            {":verify", "check the checksums the file declares"},
            {":note <text>", "annotate the selection"},
@@ -203,6 +204,16 @@ std::string manpage(const std::string &version) {
       << "the cursor. Further formats can be described in Kaitai Struct\n"
       << ".RI ( .ksy )\n"
       << "files; see FILES.\n"
+      << ".SH EXPORTING\n"
+      << ".B :export file.html\n"
+      << "writes the screen itself out, colours and all, as a standalone\n"
+      << "document with nothing to fetch. An\n.I .svg\n"
+      << "name produces SVG instead. This is the picture, not the bytes:\n"
+      << ".B :w\n"
+      << "and\n.B :copy\n"
+      << "are the ones that write out what you selected. A terminal\n"
+      << "screenshot cannot be searched and a bug report with the field tree\n"
+      << "in it is worth more than one without.\n"
       << ".SH CONFIGURATION\n"
       << "An optional YAML file sets the defaults. Absent is the normal case;\n"
       << "present but wrong is not, so an unknown key or an unusable value is\n"

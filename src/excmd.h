@@ -14,6 +14,7 @@
 //   :set words=4
 //   :w out.bin    write the selection (or the whole file) out
 //   :copy python  put the selection on the clipboard in that format
+//   :export s.html  write the screen itself out, as HTML or SVG
 //   :diff other.bin  compare against a second file
 //   :hash         digests of the selection, or of the whole file
 //   :marks        list the marks
@@ -29,6 +30,7 @@ enum class ExKind {
   Hash,
   Marks,
   Ksy,
+  Snapshot,
   Note,
   DelNote,
   Verify,

@@ -3,8 +3,11 @@
 #include "hex_model.h"
 
 #include <ftxui/component/event.hpp>
+#include <ftxui/dom/elements.hpp>
 
 #include <cstdint>
+#include <functional>
+#include <string>
 #include <vector>
 
 class HexController {
@@ -59,8 +62,18 @@ private:
 
   void computeHashes();
 
+  // `:export` writes out the current frame, which means asking for one. The
+  // controller does not own the view and should not learn to; whoever owns
+  // both hands it this.
+  std::function<ftxui::Element()> frame_source_;
+  void writeSnapshot(const std::string &path);
+
 public:
   explicit HexController(HexModel &model);
+
+  void setFrameSource(std::function<ftxui::Element()> source) {
+    frame_source_ = std::move(source);
+  }
 
   bool processEvent(ftxui::Event const &event);
 };
