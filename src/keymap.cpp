@@ -23,6 +23,18 @@ const std::vector<KeySection> &keymap() {
            {"/", "search for bytes or text"},
            {"n N", "next / previous match"},
        }},
+      // Key names here are ASCII on purpose: both renderers pad this column by
+      // byte count, so an arrow glyph would misalign every row beside it.
+      {"At the / and : prompt",
+       {
+           {"Left Right", "move the caret"},
+           {"Ctrl-Left/Right", "move by words"},
+           {"Ctrl-A Ctrl-E", "start / end of the line"},
+           {"Up Down", "recall what you typed before"},
+           {"Tab", "complete a command or a file name"},
+           {"Ctrl-W", "delete the word before the caret"},
+           {"Ctrl-U Ctrl-K", "delete to the start / end"},
+       }},
       {"Marks and jumps",
        {
            {"m<a-z>", "set a mark here"},

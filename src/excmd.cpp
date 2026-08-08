@@ -192,3 +192,17 @@ ExCommand parse_ex(const std::string &input) {
 
   return error("unknown command: " + verb);
 }
+
+const std::vector<ExVerb> &ex_verbs() {
+  // Sorted, so completion offers them in a predictable order.
+  static const std::vector<ExVerb> verbs = {
+      {"copy", false},   {"delnote", false}, {"diff", true},
+      {"h", false},      {"hash", false},    {"help", false},
+      {"ksy", true},     {"marks", false},   {"note", false},
+      {"notes", false},  {"q", false},       {"quit", false},
+      {"set", false},    {"sum", false},     {"verify", false},
+      {"w", true},       {"write", true},    {"y", false},
+      {"yank", false},
+  };
+  return verbs;
+}

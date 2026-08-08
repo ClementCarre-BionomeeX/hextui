@@ -50,6 +50,7 @@ add_library(hextui_core STATIC
   src/buffer.cpp
   src/cli.cpp
   src/clipboard.cpp
+  src/complete.cpp
   src/diff.cpp
   src/entropy.cpp
   src/excmd.cpp
@@ -58,9 +59,11 @@ add_library(hextui_core STATIC
   src/hex_model.cpp
   src/hex_controller.cpp
   src/hex_view.cpp
+  src/history.cpp
   src/inspect.cpp
   src/keymap.cpp
   src/ksy.cpp
+  src/lineedit.cpp
   src/magic.cpp
   src/marks.cpp
   src/minimap.cpp

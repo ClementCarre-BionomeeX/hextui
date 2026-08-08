@@ -4,8 +4,10 @@
 #include "diff.h"
 #include "export.h"
 #include "hash.h"
+#include "history.h"
 #include "inspect.h"
 #include "ksy.h"
+#include "lineedit.h"
 #include "marks.h"
 #include "minimap.h"
 #include "search.h"
@@ -68,10 +70,28 @@ struct HexModel {
 
   // Search and the command line.
   InputMode mode = InputMode::Normal;
-  std::string search_input;   // What is being typed after `/`.
-  std::string command_input;  // What is being typed after `:`.
+  LineEditor search_line;     // What is being typed after `/`.
+  LineEditor command_line;    // What is being typed after `:`.
   SearchPattern pattern;      // The last query that was run.
   std::string status_message; // Transient feedback: misses, errors, exports.
+
+  // What was typed at each prompt before. Search patterns persist into the
+  // sidecar beside the file — the pattern that found something in this binary
+  // last week is a finding, not just a keystroke. Commands do not: `:set
+  // columns=8` says nothing about the file it was typed at.
+  History search_history;
+  History command_history;
+
+  // Candidates from the last Tab, shown above the prompt when it was
+  // ambiguous. Cleared by the next keystroke.
+  std::vector<std::string> completions;
+
+  // The prompt currently accepting keys, or nullptr in Normal mode.
+  LineEditor *activeLine() {
+    if (mode == InputMode::Search) return &search_line;
+    if (mode == InputMode::Command) return &command_line;
+    return nullptr;
+  }
 
   // `z` is a prefix: zz, zt and zb all start with it. So are `m` and `'`,
   // which wait for the mark letter.

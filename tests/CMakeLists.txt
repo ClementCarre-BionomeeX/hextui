@@ -11,6 +11,9 @@ add_executable(hextui_tests
   test_export.cpp
   test_excmd.cpp
   test_cli.cpp
+  test_lineedit.cpp
+  test_history.cpp
+  test_complete.cpp
   test_hash.cpp
   test_marks.cpp
   test_diff.cpp

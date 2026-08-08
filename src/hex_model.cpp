@@ -27,12 +27,14 @@ void HexModel::loadNotes() {
   for (const auto &entry : sidecar.marks) {
     marks.set(entry.first, entry.second);
   }
+  search_history.replace(sidecar.searches);
 }
 
 bool HexModel::saveNotes(std::string &error) {
   Sidecar sidecar;
   sidecar.marks = marks.all();
   sidecar.notes = notes;
+  sidecar.searches = search_history.entries();
   return save_sidecar(sidecar_path, sidecar, buffer.filename(), error);
 }
 

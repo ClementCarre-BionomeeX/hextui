@@ -782,19 +782,53 @@ Element HexView::statusLine() {
   if (model.mode == InputMode::Search || model.mode == InputMode::Command) {
     const bool searching = (model.mode == InputMode::Search);
     const std::string sigil = searching ? " /" : " :";
-    const std::string &buffer_text =
-        searching ? model.search_input : model.command_input;
+    const LineEditor &line =
+        searching ? model.search_line : model.command_line;
     const std::string hint =
-        searching ? " hex bytes, or \"text\" " : " :0x1f4  :w out.bin  :q ";
+        searching ? " hex bytes, or \"text\" " : " Tab completes  ↑ recalls ";
 
-    return hbox({
-               text(sigil) | color(Color::Yellow) | bold,
-               text(buffer_text),
-               text("_") | blink,
-               filler(),
-               text(hint) | dim,
-           }) |
-           size(HEIGHT, EQUAL, 1) | border;
+    // The caret sits *in* the text now, so the line is drawn in three pieces
+    // with the character under it inverted. An empty tail still needs a cell
+    // to invert, or the caret vanishes at the end of the line.
+    const std::string before = line.text().substr(0, line.caret());
+    std::string under = " ";
+    std::string after;
+    if (line.caret() < line.text().size()) {
+      size_t next = line.caret() + 1;
+      while (next < line.text().size() &&
+             (static_cast<unsigned char>(line.text()[next]) & 0xC0) == 0x80) {
+        ++next;
+      }
+      under = line.text().substr(line.caret(), next - line.caret());
+      after = line.text().substr(next);
+    }
+
+    Element prompt = hbox({
+                         text(sigil) | color(Color::Yellow) | bold,
+                         text(before),
+                         text(under) | inverted,
+                         text(after),
+                         filler(),
+                         text(hint) | dim,
+                     }) |
+                     size(HEIGHT, EQUAL, 1) | border;
+
+    // Tab found several candidates: show them rather than beeping.
+    if (!model.completions.empty()) {
+      std::string joined;
+      for (const std::string &candidate : model.completions) {
+        if (!joined.empty()) {
+          joined += "  ";
+        }
+        joined += candidate;
+        if (joined.size() > 300) { // One line's worth is a hint, not a listing.
+          joined += " …";
+          break;
+        }
+      }
+      return vbox({text(" " + joined) | dim | size(HEIGHT, EQUAL, 1), prompt});
+    }
+    return prompt;
   }
 
   std::ostringstream command_info;
