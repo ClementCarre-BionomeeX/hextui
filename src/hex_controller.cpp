@@ -4,6 +4,8 @@
 #include "excmd.h"
 #include "snapshot.h"
 
+#include <ftxui/screen/terminal.hpp>
+
 #include <algorithm>
 #include <fstream>
 
@@ -414,8 +416,21 @@ void HexController::writeSnapshot(const std::string &path) {
 
   ftxui::Screen screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(width),
                                                ftxui::Dimension::Fixed(height));
+
+  // FTXUI reduces a colour to what the terminal supports *in the Color
+  // constructor*, so on a 16-colour terminal `Color::RGB(0x12, 0x34, 0x56)`
+  // has already become the nearest palette entry before anything can read it
+  // back. An HTML or SVG file has no such limit, and a report of a screen
+  // flattened to sixteen colours would be a worse record than the one the
+  // person exporting it was looking at.
+  //
+  // The colours are built inside frame_source_(), so asserting full support
+  // across that call -- and only that call -- is what captures them intact.
+  const ftxui::Terminal::Color support = ftxui::Terminal::ColorSupport();
+  ftxui::Terminal::SetColorSupport(ftxui::Terminal::Color::TrueColor);
   ftxui::Element frame = frame_source_();
   ftxui::Render(screen, frame);
+  ftxui::Terminal::SetColorSupport(support);
 
   const SnapshotFormat format = snapshot_format_for(path);
   const std::string title =

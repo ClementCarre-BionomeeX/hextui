@@ -2,6 +2,7 @@
 #include "test_harness.h"
 
 #include <ftxui/dom/elements.hpp>
+#include <ftxui/screen/terminal.hpp>
 
 #include <string>
 
@@ -9,9 +10,28 @@ namespace {
 
 using namespace ftxui;
 
+// FTXUI reduces a colour to what the terminal supports in the Color
+// *constructor*, so what these cases are testing would otherwise depend on
+// the TERM of whatever machine ran them -- and a CI runner has no terminal at
+// all. `:export` asserts full colour support for exactly the same reason, so
+// pinning it here tests the real path rather than a coincidence.
+class WithTrueColor {
+public:
+  WithTrueColor() : previous_(Terminal::ColorSupport()) {
+    Terminal::SetColorSupport(Terminal::Color::TrueColor);
+  }
+  ~WithTrueColor() { Terminal::SetColorSupport(previous_); }
+  WithTrueColor(const WithTrueColor &) = delete;
+  WithTrueColor &operator=(const WithTrueColor &) = delete;
+
+private:
+  Terminal::Color previous_;
+};
+
 // Renders `element` into a screen of a known size, which is what the exporter
 // is handed at runtime.
 Screen draw(Element element, int width = 24, int height = 3) {
+  WithTrueColor full;
   Screen screen =
       Screen::Create(Dimension::Fixed(width), Dimension::Fixed(height));
   Render(screen, element);
@@ -25,6 +45,7 @@ bool has(const std::string &haystack, const std::string &needle) {
 } // namespace
 
 TEST(snapshot_format_is_read_from_a_name) {
+  WithTrueColor full;
   SnapshotFormat format = SnapshotFormat::Svg;
   CHECK(parse_snapshot_format("html", format));
   CHECK(format == SnapshotFormat::Html);
@@ -37,6 +58,7 @@ TEST(snapshot_format_is_read_from_a_name) {
 }
 
 TEST(snapshot_format_is_guessed_from_the_extension) {
+  WithTrueColor full;
   CHECK(snapshot_format_for("shot.svg") == SnapshotFormat::Svg);
   CHECK(snapshot_format_for("shot.html") == SnapshotFormat::Html);
   CHECK(snapshot_format_for("/a/b/c.SVG") == SnapshotFormat::Svg);
@@ -47,6 +69,7 @@ TEST(snapshot_format_is_guessed_from_the_extension) {
 }
 
 TEST(snapshot_html_is_a_whole_document) {
+  WithTrueColor full;
   const Screen screen = draw(text("hello"));
   const std::string out = snapshot(screen, SnapshotFormat::Html, "a title");
 
@@ -61,6 +84,7 @@ TEST(snapshot_html_is_a_whole_document) {
 }
 
 TEST(snapshot_svg_is_a_whole_document) {
+  WithTrueColor full;
   const Screen screen = draw(text("hello"));
   const std::string out = snapshot(screen, SnapshotFormat::Svg, "a title");
 
@@ -74,6 +98,7 @@ TEST(snapshot_svg_is_a_whole_document) {
 
 // The document is text, so anything that could close a tag has to be escaped.
 TEST(snapshot_escapes_markup_in_the_content) {
+  WithTrueColor full;
   const Screen screen = draw(text("<b>&\"x\"</b>"), 32);
   for (const SnapshotFormat format :
        {SnapshotFormat::Html, SnapshotFormat::Svg}) {
@@ -85,6 +110,7 @@ TEST(snapshot_escapes_markup_in_the_content) {
 }
 
 TEST(snapshot_escapes_markup_in_the_title) {
+  WithTrueColor full;
   const Screen screen = draw(text("x"));
   const std::string out =
       snapshot(screen, SnapshotFormat::Html, "</title><script>");
@@ -93,6 +119,7 @@ TEST(snapshot_escapes_markup_in_the_title) {
 }
 
 TEST(snapshot_keeps_every_row) {
+  WithTrueColor full;
   const Screen screen = draw(vbox({text("one"), text("two"), text("three")}));
   const std::string out = snapshot(screen, SnapshotFormat::Html, "t");
   CHECK(has(out, "one"));
@@ -102,6 +129,7 @@ TEST(snapshot_keeps_every_row) {
 
 // Colour is the reason to do this rather than take a text dump.
 TEST(snapshot_carries_the_colours_across) {
+  WithTrueColor full;
   const Screen screen = draw(text("red") | color(Color::Red));
   const std::string html = snapshot(screen, SnapshotFormat::Html, "t");
   CHECK(has(html, "color:#"));
@@ -114,11 +142,13 @@ TEST(snapshot_carries_the_colours_across) {
 }
 
 TEST(snapshot_carries_truecolor_exactly) {
+  WithTrueColor full;
   const Screen screen = draw(text("x") | color(Color::RGB(0xFF, 0x88, 0x00)));
   CHECK(has(snapshot(screen, SnapshotFormat::Html, "t"), "#ff8800"));
 }
 
 TEST(snapshot_carries_the_text_attributes) {
+  WithTrueColor full;
   CHECK(has(snapshot(draw(text("x") | bold), SnapshotFormat::Html, "t"),
             "font-weight:bold"));
   CHECK(has(snapshot(draw(text("x") | underlined), SnapshotFormat::Html, "t"),
@@ -132,6 +162,7 @@ TEST(snapshot_carries_the_text_attributes) {
 // The cursor is drawn inverted. A terminal resolves that at paint time; a
 // document has to be told, or the cursor vanishes from the picture.
 TEST(snapshot_resolves_inversion_into_actual_colours) {
+  WithTrueColor full;
   const Screen screen = draw(text("x") | color(Color::Red) |
                              bgcolor(Color::Blue) | inverted);
   const std::string out = snapshot(screen, SnapshotFormat::Html, "t");
@@ -149,6 +180,7 @@ TEST(snapshot_resolves_inversion_into_actual_colours) {
 // Inverting the default pair must still swap something, or the cursor on an
 // unstyled cell would be invisible.
 TEST(snapshot_inverts_the_default_colours_too) {
+  WithTrueColor full;
   const Screen screen = draw(text("x") | inverted);
   const std::string out = snapshot(screen, SnapshotFormat::Html, "t");
   CHECK(has(out, "background:#"));
@@ -156,6 +188,7 @@ TEST(snapshot_inverts_the_default_colours_too) {
 }
 
 TEST(snapshot_of_an_empty_screen_is_still_valid) {
+  WithTrueColor full;
   const Screen screen = draw(text(""), 4, 1);
   const std::string html = snapshot(screen, SnapshotFormat::Html, "t");
   CHECK(has(html, "</html>"));
@@ -164,6 +197,7 @@ TEST(snapshot_of_an_empty_screen_is_still_valid) {
 }
 
 TEST(snapshot_svg_size_follows_the_screen) {
+  WithTrueColor full;
   const Screen wide = draw(text("x"), 80, 24);
   const std::string out = snapshot(wide, SnapshotFormat::Svg, "t");
   CHECK(has(out, "width=\"672\""));  // 80 cells x 8.4
@@ -173,6 +207,7 @@ TEST(snapshot_svg_size_follows_the_screen) {
 // -------------------------------------------------------------- the colours
 
 TEST(colour_to_rgb_knows_the_default_has_no_value) {
+  WithTrueColor full;
   uint8_t r = 1, g = 2, b = 3;
   CHECK(!colour_to_rgb(Color::Default, false, r, g, b));
   CHECK(!colour_to_rgb(Color::Default, true, r, g, b));
@@ -181,6 +216,7 @@ TEST(colour_to_rgb_knows_the_default_has_no_value) {
 }
 
 TEST(colour_to_rgb_reads_truecolor_back_exactly) {
+  WithTrueColor full;
   uint8_t r = 0, g = 0, b = 0;
   CHECK(colour_to_rgb(Color::RGB(0x12, 0x34, 0x56), false, r, g, b));
   CHECK_EQ(int(r), 0x12);
@@ -196,6 +232,7 @@ TEST(colour_to_rgb_reads_truecolor_back_exactly) {
 // Every named colour the theme can produce has to come back as something,
 // foreground and background alike -- these are the escapes the parser sees.
 TEST(colour_to_rgb_handles_the_whole_palette) {
+  WithTrueColor full;
   const Color palette[] = {
       Color::Black,   Color::Red,        Color::Green,     Color::Yellow,
       Color::Blue,    Color::Magenta,    Color::Cyan,      Color::GrayLight,
@@ -211,6 +248,7 @@ TEST(colour_to_rgb_handles_the_whole_palette) {
 }
 
 TEST(colour_to_rgb_distinguishes_the_palette_entries) {
+  WithTrueColor full;
   uint8_t r1 = 0, g1 = 0, b1 = 0, r2 = 0, g2 = 0, b2 = 0;
   CHECK(colour_to_rgb(Color::Red, false, r1, g1, b1));
   CHECK(colour_to_rgb(Color::Blue, false, r2, g2, b2));
