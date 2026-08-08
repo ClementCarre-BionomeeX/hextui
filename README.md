@@ -9,7 +9,7 @@ own.
 
 ## Build
 
-Requires CMake >= 3.16 and a C++20 compiler. FTXUI and utfcpp are fetched
+Requires CMake >= 3.18 and a C++20 compiler. FTXUI and utfcpp are fetched
 automatically at configure time, so the first build needs network access.
 
 ```sh
@@ -79,6 +79,23 @@ the data is spooled to a temporary file first and removed on exit.
 | `''` | Back to where the last jump started |
 | `Ctrl-O` / `Tab` | Back / forward along the jump list |
 | `s` | Structure pane instead of the inspector |
+| `P` | The whole file as one picture |
+
+At the `/` and `:` prompts:
+
+| Key | Action |
+| --- | --- |
+| `←` / `→` | Move the caret |
+| `Ctrl-←` / `Ctrl-→` | Move by words — path separators count as boundaries |
+| `Ctrl-A` / `Ctrl-E`, `Home` / `End` | Start / end of the line |
+| `↑` / `↓` | Recall what you typed before |
+| `Tab` | Complete a command name, or a file name |
+| `Ctrl-W` | Delete the word before the caret |
+| `Ctrl-U` / `Ctrl-K` | Delete to the start / end of the line |
+
+Search patterns are remembered per file, alongside the notes, so `↑` still has
+them tomorrow.
+| `s` | Structure pane instead of the inspector |
 | `f` / `F`, `)` / `(`, `]` / `[` | Next / previous field boundary |
 | `d` / `D` | Next / previous differing byte |
 | `:` | Command line (see below) |
@@ -105,17 +122,37 @@ file show `-`. `E` switches the whole pane between little- and big-endian.
 
 ## Search
 
-`/` opens a query line accepting three forms:
+`/` opens a query line accepting four forms:
 
 | Query | Matches |
 | --- | --- |
 | `de ad be ef` | Those four bytes. Spaces are optional: `deadbeef` is the same. |
 | `4f ?? 4f` | `??` matches any single byte — how you find a structure whose length field varies, rather than a constant. |
 | `"PNG"` | The bytes of the quoted text. |
+| `re:[a-z]+` | A regular expression over the bytes. |
 
 Searching covers the whole file, not just the part on screen, and wraps at the
 ends. `n` and `N` step through matches and take a count, so `3n` jumps three
 matches forward. Every match visible on screen is tinted.
+
+### Regular expressions
+
+`re:` gets you `.`, `[...]` classes, `\d` `\w` `\s` and their negations,
+`\xNN`, the repeats `*` `+` `?` `{m,n}` (each made lazy by a trailing `?`),
+alternation with `|`, and grouping. A leading `(?i)` folds ASCII case. `^` and
+`$` are the start and the end of the *file* — a binary has no lines.
+
+```sh
+re:https?://[a-zA-Z0-9./_-]+     # every URL in the file
+re:[0-9]+\.[0-9]+\.[0-9]+        # version triples
+re:[ -~]{8,}                     # runs of printable text, like strings(1)
+```
+
+There are no backreferences and no lookaround, and that is the point: without
+them the matcher is linear in the size of the file, so no pattern — however
+badly written — can make hextui hang on something someone else produced.
+`a*a*a*a*a*b` against 50,000 bytes of `a` returns in about four milliseconds.
+A single match is capped at 4096 bytes.
 
 ## Commands
 
@@ -135,7 +172,10 @@ matches forward. Every match visible on screen is tinted.
 | `:delnote` | Remove the note under the cursor |
 | `:marks`, `:notes` | List the marks, the jump list and the notes |
 | `:ksy <file>` | Apply a Kaitai Struct schema |
+| `:export shot.html` | Write the screen out as HTML, or SVG for a `.svg` name |
 | `:h`, `:q` | Help, quit |
+
+`Tab` completes command names, and file names for the commands that take one.
 
 ## Selecting and exporting
 
@@ -144,7 +184,14 @@ size. `y` copies it and `Y` cycles the format. Copying uses the OSC 52 escape
 sequence, so it reaches your clipboard through ssh and inside multiplexers that
 permit it — for anything large, `:w` is more reliable.
 
-Nothing in hextui modifies the file you opened.
+`:export report.html` writes out the *screen* rather than the bytes — colours,
+the structure pane, annotations and all — as a standalone document with
+nothing to fetch. Terminal screenshots cannot be searched, and a bug report
+carrying the field tree is worth more than one without.
+
+Nothing in hextui modifies the file you opened, and nothing is going to. It is
+a tool for checking that a file is what it claims to be; that it cannot damage
+what it is pointed at is part of the point.
 
 ## Seeing the whole file
 
@@ -157,6 +204,14 @@ because sixteen bytes cannot hold enough entropy to tell text from noise.
 `M` draws a minimap: the same readings, but the whole file squeezed into the
 height of the screen, with the on-screen region marked. It answers "how big is
 the compressed part, and where" without scrolling.
+
+`P` draws the file as a picture: bytes laid along a Hilbert curve and coloured
+by the same classes as the dump, in half-block characters. Formats have visual
+signatures — a field of noise with regular seams is a ZIP, broad smooth bands
+are a bitmap, featureless static is compressed or encrypted, a flat block is
+padding, a solid stripe is a string table. The curve keeps neighbouring bytes
+near each other in both directions, so a run of similar bytes is a blob rather
+than a thin line. The cursor's cell is marked in white.
 
 The title bar names the file's format when the leading bytes are recognisable.
 
@@ -272,6 +327,65 @@ Bytes are coloured by class, so a file's structure is visible before you read
 any single value: nulls are grey, whitespace green, printable ASCII cyan,
 control bytes magenta, and anything with the high bit set yellow. Press `c` for
 plain white.
+
+Every one of those is a name in the config file, below.
+
+## Configuration
+
+Optional, at `$XDG_CONFIG_HOME/hextui/config.yaml` (or `~/.config/hextui/`).
+`HEXTUI_CONFIG` points somewhere else.
+
+```yaml
+columns: 4        # groups per row
+words: 4          # bytes per group
+colour: true      # colour bytes by class
+entropy: false    # show the entropy ribbon
+minimap: false    # show the minimap
+mmap: true        # map files instead of reading a window at a time
+endian: little    # or big
+base: decimal     # or hex, binary, octal
+export: hex       # or c, python, base64
+formats: ~/schemas
+notes: ~/notes
+theme:
+  zero: graydark
+  whitespace: green
+  printable: cyan
+  control: magenta
+  high: yellow
+  note: purple
+  diff: red
+  selection: blue
+  match: yellowlight
+  entropy_high: red
+  entropy_mid: yellow
+  entropy_low: green
+  entropy_flat: graydark
+```
+
+Colours are the usual names — `black`, `blue`, `bluelight`, `cyan`,
+`cyanlight`, `green`, `greenlight`, `graydark`, `graylight`, `magenta`,
+`magentalight`, `purple`, `red`, `redlight`, `white`, `yellow`, `yellowlight`,
+`default` — or an explicit `#rrggbb`.
+
+An unknown key or an unusable value is reported in the status bar rather than
+ignored: a misspelt setting doing nothing at all, silently, is the most
+annoying way for a config file to behave. Environment variables
+(`HEXTUI_FORMATS`, `HEXTUI_NOTES`, `HEXTUI_NO_MMAP`) win over the file, so a
+one-off override on the command line does what it looks like it does.
+
+## Large files
+
+Files are memory-mapped, so jumping about a multi-gigabyte file costs nothing
+and there is no window to miss. Measured on 256 MiB, against the older
+read-a-window-at-a-time path: searching is 4% quicker (it was always
+CPU-bound), whole-file sweeps 3× and scattered reads 16×.
+
+A mapped file that is truncated while open would normally kill the process
+with `SIGBUS`, and hextui watches files for changes precisely because they are
+expected to move underneath it. Reads are guarded and come back short instead.
+If mapping misbehaves on some filesystem, `HEXTUI_NO_MMAP=1` or `mmap: false`
+restores the older path.
 
 ## Tests
 

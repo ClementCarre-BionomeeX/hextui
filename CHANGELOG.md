@@ -3,6 +3,92 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-08-08
+
+Eight things, and the theme running through them is that hextui had grown a
+lot of features reachable only through a prompt that had never been improved.
+
+Editing is no longer on the roadmap. Earlier releases said it was next; this
+one says it is not. hextui is for checking that a file is what it claims to
+be, and the value of that is partly that it cannot damage what it is pointed
+at.
+
+### Added
+
+- **A real line editor at the `:` and `/` prompts.** Both were a
+  `std::string` you could only append to and backspace from — there was no
+  cursor position at all, so a typo near the start of a long `:note` cost you
+  the whole line. Now: a caret, arrows, Home/End (and `Ctrl-A`/`Ctrl-E`),
+  `Ctrl-Left`/`Ctrl-Right` by words, `Ctrl-W`, `Ctrl-U`, `Ctrl-K`. Word
+  motion treats `/` as a boundary, which is what makes fixing the middle of a
+  path possible.
+- **History on `Up` and `Down`.** De-duplicated and bounded, and the
+  half-typed line comes back if you walk past the newest entry — so `Up` is a
+  key you can press speculatively. Search patterns persist into the sidecar
+  beside the file: the pattern that found something in this binary is a
+  finding about this binary. Commands do not, because `:set columns=8` says
+  nothing about the file it was typed at.
+- **Tab completion** for command names, and for file names after the commands
+  that take one. A completion always comes back in the form it was typed, so
+  accepting one cannot silently rewrite `~/x` into an absolute path.
+- **Regular expressions on `/`**, written `re:`. `re:https?://[a-z./]+` pulls
+  every URL out of a binary without leaving the viewer for `strings`.
+
+  Not `std::regex`, and not a backtracker. `src/regexp.cpp` is a Pike VM: it
+  runs every alternative in lockstep, so matching is linear in the size of the
+  input and **no pattern can make hextui hang** — which matters for a program
+  routinely pointed at files someone else produced. `(a+)+b` over 50,000
+  bytes takes 4 ms; Python's `re` needs about a second at 24 bytes.
+
+  There are no backreferences and no lookaround; those are exactly what would
+  forfeit the linear bound. `^` and `$` are the start and end of the *file*,
+  because a binary has no lines. Checked against Python's `re` on 36,000
+  generated pattern/subject pairs plus 62 hand-picked cases, with no
+  disagreements.
+- **A config file** at `$XDG_CONFIG_HOME/hextui/config.yaml`: layout,
+  inspector defaults, the directories that were previously environment-only,
+  whether to map files, and every colour hextui draws with. Parsed by the
+  YAML reader already in the tree, so no new dependency.
+
+  A setting that cannot be used is *reported*, naming the key and the
+  problem — unknown keys included. A misspelt `collumns` doing nothing at
+  all, silently, is the most annoying way for a config file to behave. The
+  environment still wins over the file.
+- **`:export file.html`** writes the screen itself out — colours, structure
+  pane, annotations, cursor — as a standalone document with nothing to fetch.
+  `.svg` produces SVG. This is the picture; `:w` and `:copy` remain the ones
+  that write out the bytes.
+- **`P` draws the whole file as one picture**, along a Hilbert curve in
+  half-block characters, coloured by the same byte classes as the dump. A ZIP,
+  a bitmap and an encrypted blob are recognisable at a glance. The curve was
+  checked against an independently written recursive implementation across
+  21,844 points before being trusted — the minimap in 0.4.0 shipped
+  mis-scaled and was caught the same way.
+
+### Changed
+
+- **Files are memory-mapped.** The three-chunk window is gone wherever a
+  mapping is possible. Measured on 256 MiB: searching is 4% faster (it was
+  always CPU-bound), whole-file sweeps are 3× faster, and scattered reads are
+  **16×** faster, because the old window threw itself away on every jump.
+
+  Reading past the end of a mapping raises `SIGBUS` rather than returning an
+  error, and hextui watches files precisely because they move underneath it.
+  Reads therefore run under a guard and come back short instead. The guard is
+  proved, not assumed: the same truncate-then-read with a plain `mmap` dies
+  with a bus error.
+
+  `HEXTUI_NO_MMAP=1`, or `mmap: false`, restores the old path — both as an
+  escape hatch and so that path stays tested.
+- The `/` prompt's hint now mentions `re:`, and the key map has a section for
+  the prompt.
+
+### Fixed
+
+- Key names in the key map are ASCII again. Both renderers pad that column by
+  byte count, so the arrow glyphs this release wanted to document would have
+  misaligned every row beside them.
+
 ## [1.1.1] - 2026-08-07
 
 The first release where CI actually ran. It found two things immediately,
