@@ -438,6 +438,23 @@ ctest --test-dir build --output-on-failure
 
 Pass `-DHEXTUI_BUILD_TESTS=OFF` to skip building them.
 
+### Fuzzing
+
+hextui is meant to be pointed at files somebody else produced, so the parsers
+are fuzzed: the seven format parsers, the Kaitai interpreter, the YAML reader,
+the regex engine, and the small text formats read back from disk.
+
+```sh
+cmake -S . -B build-fuzz -DCMAKE_BUILD_TYPE=Debug -DHEXTUI_BUILD_FUZZERS=ON
+cmake --build build-fuzz -j
+./build-fuzz/fuzz/fuzz_structure fuzz/corpus/structure -runs=100000
+```
+
+With clang these are libFuzzer binaries; with any other compiler they link a
+corpus-and-mutate driver so they still run. Both build with ASan and UBSan.
+See [fuzz/README.md](fuzz/README.md), including how the harness was checked
+against a deliberately broken parser.
+
 ## Changelog
 
 See [CHANGELOG.md](CHANGELOG.md).

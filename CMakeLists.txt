@@ -1,7 +1,7 @@
 # 3.18 for FetchContent's SOURCE_SUBDIR, used below to take utfcpp's headers
 # without its build.
 cmake_minimum_required(VERSION 3.18)
-project(hextui VERSION 1.2.0 LANGUAGES CXX)
+project(hextui VERSION 1.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
@@ -181,4 +181,10 @@ option(HEXTUI_BUILD_TESTS "Build the hextui test suite" ON)
 if(HEXTUI_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
+endif()
+
+# Off by default: these need clang, and they are not part of building hextui.
+option(HEXTUI_BUILD_FUZZERS "Build the libFuzzer targets (needs clang)" OFF)
+if(HEXTUI_BUILD_FUZZERS)
+  add_subdirectory(fuzz)
 endif()

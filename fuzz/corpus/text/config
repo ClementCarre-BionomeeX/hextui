@@ -1,0 +1,10 @@
+columns: 8
+words: 2
+colour: true
+endian: big
+base: hex
+export: python
+mmap: false
+theme:
+  zero: white
+  printable: '#ff8800'

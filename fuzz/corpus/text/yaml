@@ -1,0 +1,13 @@
+meta:
+  id: x
+  endian: le
+seq:
+  - id: a
+    type: u4
+  - id: b
+    size: 3
+types:
+  inner:
+    seq:
+      - id: c
+        type: u1
