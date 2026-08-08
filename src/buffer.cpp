@@ -41,6 +41,7 @@ Buffer::Buffer(const std::string &file, std::function<void()> rcb, size_t chunk)
   {
     std::lock_guard<std::mutex> lock(mutex_);
     refreshFileSizeLocked();
+    remapLocked();
     loadChunkLocked(0);
   }
 
@@ -116,34 +117,56 @@ void Buffer::setChunkSize(size_t chunk) {
   checkChunksLocked(absolute_cursor_, /*force=*/true);
 }
 
+void Buffer::remapLocked() {
+  if (!FileMapping::supported()) {
+    return;
+  }
+  auto mapping = std::make_shared<FileMapping>();
+  std::string error;
+  if (!mapping->open(filename_, error)) {
+    mapping_.reset(); // Fall back to the windowed read; not an error.
+    return;
+  }
+  // Replacing the pointer rather than the object: a whole-file pass may still
+  // be reading through the old one, and it stays alive until that finishes.
+  mapping_ = std::move(mapping);
+}
+
+size_t Buffer::readLocked(size_t offset, uint8_t *dst, size_t n) const {
+  if (dst == nullptr || n == 0 || offset >= file_size_) {
+    return 0;
+  }
+  const size_t want = std::min(n, file_size_ - offset);
+
+  if (mapping_ != nullptr) {
+    return mapping_->read(offset, dst, want);
+  }
+
+  // The windowed path: only what is currently resident can be answered.
+  if (offset < chunk_offset_) {
+    return 0;
+  }
+  const size_t local = offset - chunk_offset_;
+  if (local >= data_.size()) {
+    return 0;
+  }
+  const size_t got = std::min(want, data_.size() - local);
+  std::memcpy(dst, data_.data() + local, got);
+  return got;
+}
+
 bool Buffer::byteAt(size_t abs_pos, uint8_t &out) const {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (abs_pos >= file_size_ || abs_pos < chunk_offset_) {
-    return false;
-  }
-  size_t local = abs_pos - chunk_offset_;
-  if (local >= data_.size()) {
-    return false;
-  }
-  out = data_[local];
-  return true;
+  return readLocked(abs_pos, &out, 1) == 1;
 }
 
 bool Buffer::readAt(size_t abs_pos, void *dst, size_t n) const {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (n == 0 || abs_pos < chunk_offset_) {
+  if (n == 0) {
     return false;
   }
-  // Must fit inside the file *and* inside the window currently in memory.
-  if (abs_pos > file_size_ || file_size_ - abs_pos < n) {
-    return false;
-  }
-  size_t local = abs_pos - chunk_offset_;
-  if (local > data_.size() || data_.size() - local < n) {
-    return false;
-  }
-  std::memcpy(dst, data_.data() + local, n);
-  return true;
+  // All or nothing: a partly-filled inspector row would be a lie.
+  return readLocked(abs_pos, static_cast<uint8_t *>(dst), n) == n;
 }
 
 size_t Buffer::whichChunkAreWeLocked(size_t position) const {
@@ -151,6 +174,14 @@ size_t Buffer::whichChunkAreWeLocked(size_t position) const {
 }
 
 void Buffer::loadChunkLocked(size_t chunk) {
+  // With the file mapped there is no window to maintain: every offset is
+  // already reachable. This is the arithmetic that used to cause the bugs.
+  if (mapping_ != nullptr) {
+    data_.clear();
+    chunk_offset_ = 0;
+    return;
+  }
+
   size_t offset = (chunk > 1) ? (chunk - 1) * chunk_size_ : 0;
 
   std::ifstream file(filename_, std::ios::binary);
@@ -248,6 +279,11 @@ void Buffer::goEnd() {
 void Buffer::reload() {
   std::lock_guard<std::mutex> lock(mutex_);
   refreshFileSizeLocked();
+  // The old mapping is of the old file: its length is wrong and, if the file
+  // was shortened, its pages no longer have anything behind them. Reads would
+  // survive that -- the guard in FileMapping exists for exactly this -- but
+  // they would come back empty until this ran anyway.
+  remapLocked();
   if (file_size_ > 0 && absolute_cursor_ >= file_size_) {
     absolute_cursor_ = file_size_ - 1; // The file may have shrunk.
   }
@@ -272,20 +308,16 @@ bool Buffer::scanForward(size_t begin, size_t end, const SearchPattern &pattern,
     return false;
   }
 
-  std::ifstream file(filename_, std::ios::binary);
-  if (!file) {
-    return false;
-  }
+  // One reader for the whole pass, so a mapped file is read straight out of
+  // the page cache and an unmapped one opens its stream exactly once.
+  const BlockReader read = blockReader();
 
   std::vector<uint8_t> block;
   size_t pos = begin;
   while (pos < limit) {
     const size_t want = std::min(kSearchBlock, size - pos);
     block.resize(want);
-    file.seekg(static_cast<std::streamoff>(pos));
-    file.read(reinterpret_cast<char *>(block.data()),
-              static_cast<std::streamsize>(want));
-    const size_t got = static_cast<size_t>(file.gcount());
+    const size_t got = read(pos, block.data(), want);
     if (got < width) {
       return false;
     }
@@ -305,7 +337,6 @@ bool Buffer::scanForward(size_t begin, size_t end, const SearchPattern &pattern,
     }
     // Overlap by width-1 so a match straddling the block boundary is seen.
     pos += got - (width - 1);
-    file.clear();
   }
   return false;
 }
@@ -323,10 +354,7 @@ bool Buffer::scanBackward(size_t begin, size_t end,
     return false;
   }
 
-  std::ifstream file(filename_, std::ios::binary);
-  if (!file) {
-    return false;
-  }
+  const BlockReader read = blockReader();
 
   std::vector<uint8_t> block;
   size_t hi = limit; // Exclusive upper bound on the match start.
@@ -337,10 +365,7 @@ bool Buffer::scanBackward(size_t begin, size_t end,
     const size_t want = std::min(span + width - 1, size - lo);
 
     block.resize(want);
-    file.seekg(static_cast<std::streamoff>(lo));
-    file.read(reinterpret_cast<char *>(block.data()),
-              static_cast<std::streamsize>(want));
-    const size_t got = static_cast<size_t>(file.gcount());
+    const size_t got = read(lo, block.data(), want);
 
     for (size_t i = span; i-- > 0;) {
       if (i + width > got) {
@@ -353,7 +378,6 @@ bool Buffer::scanBackward(size_t begin, size_t end,
     }
 
     hi = lo;
-    file.clear();
   }
   return false;
 }
@@ -372,21 +396,14 @@ bool Buffer::scanForwardRegex(size_t begin, size_t end,
   }
   const size_t limit = std::min(end, size);
   const size_t overlap = pattern.maxWidth();
-
-  std::ifstream file(filename_, std::ios::binary);
-  if (!file) {
-    return false;
-  }
+  const BlockReader read = blockReader();
 
   std::vector<uint8_t> block;
   size_t pos = begin;
   while (pos < limit) {
     const size_t want = std::min(kSearchBlock + overlap, size - pos);
     block.resize(want);
-    file.seekg(static_cast<std::streamoff>(pos));
-    file.read(reinterpret_cast<char *>(block.data()),
-              static_cast<std::streamsize>(want));
-    const size_t got = static_cast<size_t>(file.gcount());
+    const size_t got = read(pos, block.data(), want);
     if (got == 0) {
       return false;
     }
@@ -409,7 +426,6 @@ bool Buffer::scanForwardRegex(size_t begin, size_t end,
       return false;
     }
     pos += usable;
-    file.clear();
   }
   return false;
 }
@@ -486,28 +502,41 @@ std::vector<ByteRange> Buffer::matchesInWindow(
   }
 
   std::lock_guard<std::mutex> lock(mutex_);
-  const size_t window_end = chunk_offset_ + data_.size();
+
+  // A match starting before the viewport can still colour bytes inside it, so
+  // the scan begins that far back; and one starting inside may run past the
+  // end, so it reads that far forward.
+  const size_t reach = pattern.maxWidth() > 0 ? pattern.maxWidth() - 1 : 0;
+  const size_t from = start > reach ? start - reach : 0;
   const size_t last = start + length; // Exclusive.
+  if (from >= file_size_) {
+    return found;
+  }
+  const size_t span = std::min(last + reach, file_size_) - from;
+
+  // One copy, then everything works on plain bytes regardless of whether they
+  // came from a mapping or from the resident window.
+  std::vector<uint8_t> window(span);
+  const size_t got = readLocked(from, window.data(), span);
+  if (got == 0) {
+    return found;
+  }
 
   if (pattern.isRegex()) {
-    // Only what is resident, and only whole matches inside it: this runs once
-    // per frame and must not read the disk. A match reaching past the window
-    // is tinted as far as the window goes, which is all that can be drawn.
-    size_t at = (start > chunk_offset_) ? start - chunk_offset_ : 0;
-    const bool window_at_start = chunk_offset_ == 0;
-    const bool window_at_eof = window_end >= file_size_;
-    while (at < data_.size()) {
+    const bool at_file_start = from == 0;
+    const bool at_file_end = from + got >= file_size_;
+    size_t at = 0;
+    while (at < got) {
       size_t match_begin = 0, match_end = 0;
-      if (!pattern.regex->search(data_.data(), data_.size(), at,
-                                 window_at_start, window_at_eof, match_begin,
-                                 match_end)) {
+      if (!pattern.regex->search(window.data(), got, at, at_file_start,
+                                 at_file_end, match_begin, match_end)) {
         break;
       }
-      const size_t absolute = chunk_offset_ + match_begin;
+      const size_t absolute = from + match_begin;
       if (absolute >= last) {
         break;
       }
-      found.push_back({absolute, chunk_offset_ + match_end});
+      found.push_back({absolute, from + match_end});
       // An empty match would otherwise spin here forever.
       at = match_end > match_begin ? match_end : match_begin + 1;
     }
@@ -515,21 +544,16 @@ std::vector<ByteRange> Buffer::matchesInWindow(
   }
 
   const size_t width = pattern.size();
-  if (width == 0 || data_.size() < width) {
+  if (width == 0 || got < width) {
     return found;
   }
-
-  // A match beginning before the viewport can still colour bytes inside it.
-  const size_t first =
-      (start > width - 1) ? std::max(chunk_offset_, start - (width - 1))
-                          : chunk_offset_;
-
-  for (size_t pos = first; pos < last; ++pos) {
-    if (pos + width > window_end) {
+  for (size_t i = 0; i + width <= got; ++i) {
+    const size_t absolute = from + i;
+    if (absolute >= last) {
       break;
     }
-    if (pattern.matches_at(data_.data() + (pos - chunk_offset_))) {
-      found.push_back({pos, pos + width});
+    if (pattern.matches_at(window.data() + i)) {
+      found.push_back({absolute, absolute + width});
     }
   }
   return found;
@@ -544,27 +568,34 @@ std::vector<uint8_t> Buffer::readRange(size_t start, size_t length) const {
   }
   const size_t want = std::min(length, size - start);
 
-  std::ifstream file(filename_, std::ios::binary);
-  if (!file) {
-    return out;
-  }
-  file.seekg(static_cast<std::streamoff>(start));
-  if (!file) {
-    return out;
-  }
-
   out.resize(want);
-  file.read(reinterpret_cast<char *>(out.data()),
-            static_cast<std::streamsize>(want));
-  out.resize(static_cast<size_t>(file.gcount()));
+  out.resize(blockReader()(start, out.data(), want));
   return out;
 }
 
 BlockReader Buffer::blockReader() const {
+  std::shared_ptr<FileMapping> mapping;
+  size_t size = 0;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    mapping = mapping_;
+    size = file_size_;
+  }
+
+  // The mapping is captured, so this pass keeps reading the file it started
+  // with even if the watcher remaps underneath it.
+  if (mapping != nullptr) {
+    return [mapping, size](size_t offset, uint8_t *dst, size_t n) -> size_t {
+      if (dst == nullptr || n == 0 || offset >= size) {
+        return 0;
+      }
+      return mapping->read(offset, dst, std::min(n, size - offset));
+    };
+  }
+
   // Shared rather than moved into the lambda so the result stays copyable,
   // which is what std::function requires of what it holds.
   auto stream = std::make_shared<std::ifstream>(filename_, std::ios::binary);
-  const size_t size = fileSize();
 
   return [stream, size](size_t offset, uint8_t *dst, size_t n) -> size_t {
     if (dst == nullptr || n == 0 || offset >= size || !stream->good()) {
@@ -587,22 +618,7 @@ BlockReader Buffer::blockReader() const {
 
 size_t Buffer::copyFromWindow(size_t start, size_t length, uint8_t *dst) const {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (dst == nullptr || length == 0 || start < chunk_offset_) {
-    return 0;
-  }
-  if (start >= file_size_) {
-    return 0;
-  }
-
-  const size_t local = start - chunk_offset_;
-  if (local >= data_.size()) {
-    return 0;
-  }
-
-  const size_t available =
-      std::min({length, data_.size() - local, file_size_ - start});
-  std::memcpy(dst, data_.data() + local, available);
-  return available;
+  return readLocked(start, dst, length);
 }
 
 // --------------------------------------------------------------------------

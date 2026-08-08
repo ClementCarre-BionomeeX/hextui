@@ -139,6 +139,11 @@ int main(int argc, char *argv[]) {
   if (!config.notes_dir.empty()) {
     set_notes_directory(config.notes_dir);
   }
+  // Before any Buffer exists, since that is what decides how a file is read.
+  // HEXTUI_NO_MMAP still wins, as with the directories above.
+  if (!config.mmap) {
+    FileMapping::setEnabled(false);
+  }
 
   try {
     // A pipe cannot be seeked, so `-` is spooled to a temporary file first.

@@ -1,7 +1,10 @@
 #pragma once
 
+#include "mapping.h"
 #include "reader.h"
 #include "search.h"
+
+#include <memory>
 
 #include <atomic>
 #include <condition_variable>
@@ -91,6 +94,14 @@ private:
   void checkChunksLocked(size_t new_position, bool force = false);
   void refreshFileSizeLocked();
 
+  // Bytes from the file, from wherever they are coming from: the mapping when
+  // there is one, the resident window otherwise. Returns how many were
+  // copied, which may be fewer than asked for at the end of the file or --
+  // on the windowed path -- outside what is loaded.
+  size_t readLocked(size_t offset, uint8_t *dst, size_t n) const;
+
+  void remapLocked();
+
   // Scan for the first/last match whose start lies in [begin, end).
   bool scanForward(size_t begin, size_t end, const SearchPattern &pattern,
                    size_t &out) const;
@@ -123,6 +134,17 @@ private:
   int wake_fd_ = -1;
 
   // Guarded by mutex_.
+  //
+  // The whole file, mapped, when the platform and the file allow it. Held by
+  // shared_ptr so a whole-file pass can keep the mapping it started with
+  // alive across a reload rather than having the ground move under it.
+  // Null when mapping was not possible, and then `data_` below is the only
+  // source of bytes.
+  std::shared_ptr<FileMapping> mapping_;
+
+  // The three-chunk window. Unused, and left empty, whenever `mapping_` is
+  // live: the kernel's page cache does this job better than the arithmetic
+  // that used to live here.
   std::vector<uint8_t> data_;
   size_t absolute_cursor_ = 0; // Absolute cursor in file
   size_t chunk_size_ = 1024;

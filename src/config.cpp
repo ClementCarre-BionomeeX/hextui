@@ -108,8 +108,9 @@ void read_colour(const YamlNode &theme, const char *key, std::string &target,
 // Every key the file may contain, so a typo is reported rather than ignored.
 const std::vector<std::string> &known_keys() {
   static const std::vector<std::string> keys = {
-      "columns", "words",   "colour", "color", "entropy", "minimap",
-      "endian",  "base",    "export", "formats", "notes",  "theme",
+      "columns", "words",   "colour", "color",   "entropy", "minimap",
+      "mmap",    "endian",  "base",   "export",  "formats", "notes",
+      "theme",
   };
   return keys;
 }
@@ -179,6 +180,7 @@ Config parse_config(const std::string &text) {
   read_bool(root, "color", config.colour, config.warnings);
   read_bool(root, "entropy", config.entropy, config.warnings);
   read_bool(root, "minimap", config.minimap, config.warnings);
+  read_bool(root, "mmap", config.mmap, config.warnings);
 
   if (const YamlNode *node = root.find("endian")) {
     const std::string value = lower(node->scalar);

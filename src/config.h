@@ -27,6 +27,10 @@ struct Config {
   bool entropy = false;
   bool minimap = false;
 
+  // Map files instead of reading a window at a time. On by default; turning
+  // it off is for filesystems where mmap behaves unlike a plain read.
+  bool mmap = true;
+
   Endianness endianness = Endianness::Little;
   NumberBase base = NumberBase::Decimal;
   ExportFormat export_format = ExportFormat::Hex;

@@ -226,6 +226,7 @@ std::string manpage(const std::string &version) {
       << "colour: true      # colour bytes by class\n"
       << "entropy: false    # show the entropy ribbon\n"
       << "minimap: false    # show the minimap\n"
+      << "mmap: true        # map files instead of reading a window\n"
       << "endian: little    # or big\n"
       << "base: decimal     # or hex, binary, octal\n"
       << "export: hex       # or c, python, base64\n"
@@ -268,6 +269,11 @@ std::string manpage(const std::string &version) {
       << "Directory searched for .ksy schemas before the ones above.\n"
       << ".TP\n.B HEXTUI_NOTES\n"
       << "Directory holding marks and annotations.\n"
+      << ".TP\n.B HEXTUI_NO_MMAP\n"
+      << "Set to anything but 0 to read files a window at a time instead of\n"
+      << "mapping them. Mapping is the default and is what makes jumping\n"
+      << "about a large file free; turn it off if the filesystem behaves\n"
+      << "oddly under mmap.\n"
       << ".SH EXIT STATUS\n"
       << "0 on success, 1 if the file cannot be opened.\n";
 

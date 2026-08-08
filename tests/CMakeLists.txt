@@ -18,6 +18,8 @@ add_executable(hextui_tests
   test_config.cpp
   test_snapshot.cpp
   test_picture.cpp
+  test_mapping.cpp
+  test_backends.cpp
   test_hash.cpp
   test_marks.cpp
   test_diff.cpp

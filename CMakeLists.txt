@@ -65,6 +65,7 @@ add_library(hextui_core STATIC
   src/keymap.cpp
   src/ksy.cpp
   src/lineedit.cpp
+  src/mapping.cpp
   src/magic.cpp
   src/marks.cpp
   src/minimap.cpp
