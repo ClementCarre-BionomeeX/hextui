@@ -30,11 +30,18 @@ uint64_t hash_path(const std::string &text) {
   return hash;
 }
 
+// Set once from the config file. The environment is checked first, so a
+// one-off `HEXTUI_NOTES=… hextui f` still wins over what the file says.
+std::string configured_notes_directory;
+
 std::string notes_directory() {
   if (const char *override_dir = std::getenv("HEXTUI_NOTES")) {
     if (*override_dir != '\0') {
       return override_dir;
     }
+  }
+  if (!configured_notes_directory.empty()) {
+    return configured_notes_directory;
   }
   if (const char *xdg = std::getenv("XDG_DATA_HOME")) {
     if (*xdg != '\0') {
@@ -74,6 +81,10 @@ std::string to_hex(uint64_t value) {
 }
 
 } // namespace
+
+void set_notes_directory(const std::string &directory) {
+  configured_notes_directory = directory;
+}
 
 std::string sidecar_path_for(const std::string &file) {
   const std::string directory = notes_directory();

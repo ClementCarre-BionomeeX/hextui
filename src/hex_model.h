@@ -1,6 +1,7 @@
 #pragma once
 
 #include "buffer.h"
+#include "config.h"
 #include "diff.h"
 #include "export.h"
 #include "hash.h"
@@ -139,10 +140,18 @@ struct HexModel {
   Digests digests;
   std::string digest_scope;
 
+  // Read once at startup. Held so the view can reach the theme and so the
+  // warnings can be shown after the screen exists.
+  Config config;
+
   ftxui::Box content_box_;
 
   explicit HexModel(const std::string &filename,
                     ftxui::ScreenInteractive &screen);
+
+  // Copies the settings that have a runtime equivalent into the model, so
+  // `:set columns=8` and the config file end up in exactly the same fields.
+  void applyConfig(const Config &loaded);
 
   size_t bytesPerRow() const { return columns * (word_size > 0 ? word_size : 1); }
 

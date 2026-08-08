@@ -51,6 +51,7 @@ add_library(hextui_core STATIC
   src/cli.cpp
   src/clipboard.cpp
   src/complete.cpp
+  src/config.cpp
   src/diff.cpp
   src/entropy.cpp
   src/excmd.cpp
@@ -72,6 +73,7 @@ add_library(hextui_core STATIC
   src/sidecar.cpp
   src/spool.cpp
   src/structure.cpp
+  src/theme.cpp
   src/utils.cpp
   src/verify.cpp
   src/yaml.cpp

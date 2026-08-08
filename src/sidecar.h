@@ -40,6 +40,11 @@ struct Sidecar {
 // How many search patterns a sidecar keeps. Old ones fall off the front.
 constexpr size_t kSidecarSearchLimit = 32;
 
+// Where notes go when neither HEXTUI_NOTES nor the usual XDG paths should
+// decide it. Set once from the config file at startup; the environment is
+// still consulted first.
+void set_notes_directory(const std::string &directory);
+
 // The file that holds `file`'s notes, or "" when there is nowhere to put it.
 // Named after the file with a hash of its absolute path, so two files with the
 // same basename in different directories do not collide.

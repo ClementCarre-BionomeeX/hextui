@@ -25,21 +25,22 @@ std::string to_hex(size_t value, int width) {
 bool is_printable_ascii(uint8_t byte) { return byte >= 32 && byte <= 126; }
 
 // Colour scheme borrowed from hexyl: once you have seen it, the structure of a
-// file is visible before you read a single value.
-Color byte_colour(uint8_t byte) {
+// file is visible before you read a single value. Every colour is a name the
+// config file may replace; the fallback here is what ships.
+Color byte_colour(const Theme &theme, uint8_t byte) {
   if (byte == 0x00) {
-    return Color::GrayDark; // Padding and holes.
+    return colour_or(theme.zero, Color::GrayDark); // Padding and holes.
   }
   if (byte == 0x20 || (byte >= 0x09 && byte <= 0x0D)) {
-    return Color::Green; // Whitespace.
+    return colour_or(theme.whitespace, Color::Green);
   }
   if (byte >= 0x21 && byte <= 0x7E) {
-    return Color::Cyan; // Printable ASCII.
+    return colour_or(theme.printable, Color::Cyan);
   }
   if (byte < 0x20 || byte == 0x7F) {
-    return Color::Magenta; // Control bytes.
+    return colour_or(theme.control, Color::Magenta);
   }
-  return Color::Yellow; // Anything with the high bit set.
+  return colour_or(theme.high, Color::Yellow); // The high bit set.
 }
 
 // Each of these renders one inspector row, or a placeholder when the file does
@@ -138,17 +139,17 @@ const char *entropy_glyph(double level) {
   return kBlocks[index];
 }
 
-Color entropy_colour(double level) {
+Color entropy_colour(const Theme &theme, double level) {
   if (level >= 0.90) {
-    return Color::Red; // Compressed or encrypted.
+    return colour_or(theme.entropy_high, Color::Red); // Compressed, encrypted.
   }
   if (level >= 0.65) {
-    return Color::Yellow;
+    return colour_or(theme.entropy_mid, Color::Yellow);
   }
   if (level >= 0.30) {
-    return Color::Green; // Text-ish.
+    return colour_or(theme.entropy_low, Color::Green); // Text-ish.
   }
-  return Color::GrayDark; // Padding.
+  return colour_or(theme.entropy_flat, Color::GrayDark); // Padding.
 }
 
 } // namespace
@@ -184,7 +185,8 @@ bool HexView::isInCursorField(size_t abs_pos) const {
 
 Element HexView::decorateByte(Element element, uint8_t byte,
                               size_t abs_pos) const {
-  element = element | color(model.colour_bytes ? byte_colour(byte)
+  const Theme &theme = model.config.theme;
+  element = element | color(model.colour_bytes ? byte_colour(theme, byte)
                                                : Color::White);
   // Least specific first, so the more urgent styling wins the pixel: the
   // enclosing field, then a difference, then the selection, then a search
@@ -195,16 +197,19 @@ Element HexView::decorateByte(Element element, uint8_t byte,
   // An annotated range is dim-tinted: present enough to see the extent of what
   // you wrote down, quiet enough not to fight the search and diff colours.
   if (model.noteAt(abs_pos) != nullptr) {
-    element = element | bgcolor(Color::Purple);
+    element = element | bgcolor(colour_or(theme.note, Color::Purple));
   }
   if (isDifferent(abs_pos)) {
-    element = element | bgcolor(Color::Red) | color(Color::White);
+    element = element | bgcolor(colour_or(theme.diff, Color::Red)) |
+              color(Color::White);
   }
   if (isSelected(abs_pos)) {
-    element = element | bgcolor(Color::Blue) | color(Color::White);
+    element = element | bgcolor(colour_or(theme.selection, Color::Blue)) |
+              color(Color::White);
   }
   if (isMatch(abs_pos)) {
-    element = element | bgcolor(Color::YellowLight) | color(Color::Black);
+    element = element | bgcolor(colour_or(theme.match, Color::YellowLight)) |
+              color(Color::Black);
   }
   if (abs_pos == model.buffer.getAbsoluteCursor()) {
     element = element | inverted;
@@ -412,8 +417,8 @@ Element HexView::minimapCell(size_t row_index) {
   const bool has_cursor =
       cursor >= cell.offset && cursor < cell.offset + cell.length;
 
-  Element element =
-      text(entropy_glyph(cell.entropy)) | color(entropy_colour(cell.entropy));
+  Element element = text(entropy_glyph(cell.entropy)) |
+                    color(entropy_colour(model.config.theme, cell.entropy));
   if (on_screen) {
     element = element | bgcolor(Color::GrayDark);
   }
@@ -500,7 +505,8 @@ Element HexView::entropyCell(size_t row_start, size_t length) {
   }
 
   const double level = shannon_entropy(scratch, got);
-  return text(entropy_glyph(level)) | color(entropy_colour(level));
+  return text(entropy_glyph(level)) |
+         color(entropy_colour(model.config.theme, level));
 }
 
 std::vector<Element> HexView::generate_content() {

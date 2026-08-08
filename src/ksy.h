@@ -51,6 +51,10 @@ Structure apply_ksy(const KsySpec &spec, const BlockReader &read,
 
 // Directories searched for *.ksy, in order: $HEXTUI_FORMATS, then
 // $XDG_CONFIG_HOME (or ~/.config)/hextui/formats, then ./formats.
+// An extra directory to look in, from the config file. Searched after
+// HEXTUI_FORMATS and before the XDG location. Set once at startup.
+void set_formats_directory(const std::string &directory);
+
 std::vector<std::string> ksy_search_paths();
 
 // Every schema that loads from `directory`. Unreadable ones are skipped.

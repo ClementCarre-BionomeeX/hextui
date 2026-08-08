@@ -15,6 +15,29 @@ HexModel::HexModel(const std::string &filename, ftxui::ScreenInteractive &screen
   loadNotes();
 }
 
+void HexModel::applyConfig(const Config &loaded) {
+  config = loaded;
+
+  columns = loaded.columns;
+  word_size = loaded.words;
+  colour_bytes = loaded.colour;
+  show_entropy = loaded.entropy;
+  show_minimap = loaded.minimap;
+  endianness = loaded.endianness;
+  number_base = loaded.base;
+  export_format = loaded.export_format;
+
+  // Not silently: a setting that could not be used is worth a line in the
+  // status bar, or it looks like the file was ignored altogether.
+  if (!loaded.warnings.empty()) {
+    status_message = "config: " + loaded.warnings.front();
+    if (loaded.warnings.size() > 1) {
+      status_message += "  (+" + std::to_string(loaded.warnings.size() - 1) +
+                        " more)";
+    }
+  }
+}
+
 void HexModel::loadNotes() {
   sidecar_path = sidecar_path_for(buffer.filename());
 
