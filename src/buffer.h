@@ -61,11 +61,12 @@ public:
   bool findNext(size_t from, const SearchPattern &pattern, size_t &out) const;
   bool findPrev(size_t from, const SearchPattern &pattern, size_t &out) const;
 
-  // Start offsets of matches overlapping [start, start + length), taken from
-  // the resident window only: this runs on every frame to tint what is
-  // on-screen and must not touch the disk.
-  std::vector<size_t> matchesInWindow(size_t start, size_t length,
-                                      const SearchPattern &pattern) const;
+  // Matches overlapping [start, start + length), taken from the resident
+  // window only: this runs on every frame to tint what is on-screen and must
+  // not touch the disk. Ranges rather than starts, because a regex match has
+  // no width the caller could assume.
+  std::vector<ByteRange> matchesInWindow(size_t start, size_t length,
+                                         const SearchPattern &pattern) const;
 
   // Reads straight from the file, regardless of what is resident. For export
   // and for one-off inspection; it touches the disk, so not per frame.
@@ -95,6 +96,15 @@ private:
                    size_t &out) const;
   bool scanBackward(size_t begin, size_t end, const SearchPattern &pattern,
                     size_t &out) const;
+
+  // The same, for a `re:` pattern. Separate because a regex has no fixed
+  // width: the blocks overlap by the engine's maximum match instead, and the
+  // backward case is a forward pass that keeps the last hit rather than a
+  // scan from the far end.
+  bool scanForwardRegex(size_t begin, size_t end, const SearchPattern &pattern,
+                        size_t &out) const;
+  bool scanBackwardRegex(size_t begin, size_t end, const SearchPattern &pattern,
+                         size_t &out) const;
 
   void watchFileChanges();
   // Returns false if the file has not changed; updates last_write_time_ if it

@@ -519,11 +519,9 @@ std::vector<Element> HexView::generate_content() {
   match_base_ = model.viewport_offset;
   match_mask_.assign(visible, false);
   if (model.pattern.valid()) {
-    const size_t width = model.pattern.size();
-    for (size_t hit :
+    for (const ByteRange &hit :
          model.buffer.matchesInWindow(match_base_, visible, model.pattern)) {
-      for (size_t i = 0; i < width; ++i) {
-        const size_t pos = hit + i;
+      for (size_t pos = hit.begin; pos < hit.end; ++pos) {
         if (pos >= match_base_ && pos - match_base_ < match_mask_.size()) {
           match_mask_[pos - match_base_] = true;
         }
@@ -785,7 +783,8 @@ Element HexView::statusLine() {
     const LineEditor &line =
         searching ? model.search_line : model.command_line;
     const std::string hint =
-        searching ? " hex bytes, or \"text\" " : " Tab completes  ↑ recalls ";
+        searching ? " hex bytes, \"text\" or re:<expr> "
+                  : " Tab completes  ↑ recalls ";
 
     // The caret sits *in* the text now, so the line is drawn in three pieces
     // with the character under it inverted. An empty tail still needs a cell

@@ -358,13 +358,97 @@ bool Buffer::scanBackward(size_t begin, size_t end,
   return false;
 }
 
+// A regex is run over one block at a time, exactly as the literal scan is.
+// The blocks overlap by the engine's maximum match length, and a hit is only
+// accepted if it started early enough in the block to have had that much room
+// to grow -- otherwise a match would be reported or missed depending on where
+// a block boundary happened to fall.
+bool Buffer::scanForwardRegex(size_t begin, size_t end,
+                              const SearchPattern &pattern,
+                              size_t &out) const {
+  const size_t size = fileSize();
+  if (size == 0 || begin >= end) {
+    return false;
+  }
+  const size_t limit = std::min(end, size);
+  const size_t overlap = pattern.maxWidth();
+
+  std::ifstream file(filename_, std::ios::binary);
+  if (!file) {
+    return false;
+  }
+
+  std::vector<uint8_t> block;
+  size_t pos = begin;
+  while (pos < limit) {
+    const size_t want = std::min(kSearchBlock + overlap, size - pos);
+    block.resize(want);
+    file.seekg(static_cast<std::streamoff>(pos));
+    file.read(reinterpret_cast<char *>(block.data()),
+              static_cast<std::streamsize>(want));
+    const size_t got = static_cast<size_t>(file.gcount());
+    if (got == 0) {
+      return false;
+    }
+
+    const bool reaches_eof = pos + got >= size;
+    // Starts at or past this point may have been cut short by the block end.
+    const size_t usable = reaches_eof ? got : (got > overlap ? got - overlap : 0);
+
+    size_t match_begin = 0, match_end = 0;
+    if (pattern.regex->search(block.data(), got, 0, pos == 0, reaches_eof,
+                              match_begin, match_end)) {
+      const size_t absolute = pos + match_begin;
+      if (absolute < limit && (match_begin < usable || reaches_eof)) {
+        out = absolute;
+        return true;
+      }
+    }
+
+    if (reaches_eof || usable == 0) {
+      return false;
+    }
+    pos += usable;
+    file.clear();
+  }
+  return false;
+}
+
+bool Buffer::scanBackwardRegex(size_t begin, size_t end,
+                               const SearchPattern &pattern,
+                               size_t &out) const {
+  // Walk forward keeping the last hit. Scanning a regex from the far end is
+  // not possible -- matches are defined left to right -- and one forward pass
+  // costs the same as the forward search does.
+  bool found = false;
+  size_t at = begin;
+  size_t hit = 0;
+  while (at < end && scanForwardRegex(at, end, pattern, hit)) {
+    found = true;
+    out = hit;
+    at = hit + 1; // Overlapping matches still each count as a place to stop.
+  }
+  return found;
+}
+
 bool Buffer::findNext(size_t from, const SearchPattern &pattern,
                       size_t &out) const {
   const size_t size = fileSize();
-  if (!pattern.valid() || size == 0 || pattern.size() > size) {
+  if (!pattern.valid() || size == 0) {
     return false;
   }
   const size_t start = (from + 1 < size) ? from + 1 : 0;
+
+  if (pattern.isRegex()) {
+    if (scanForwardRegex(start, size, pattern, out)) {
+      return true;
+    }
+    return scanForwardRegex(0, start, pattern, out); // Wrap.
+  }
+
+  if (pattern.size() > size) {
+    return false;
+  }
   if (scanForward(start, size, pattern, out)) {
     return true;
   }
@@ -374,7 +458,18 @@ bool Buffer::findNext(size_t from, const SearchPattern &pattern,
 bool Buffer::findPrev(size_t from, const SearchPattern &pattern,
                       size_t &out) const {
   const size_t size = fileSize();
-  if (!pattern.valid() || size == 0 || pattern.size() > size) {
+  if (!pattern.valid() || size == 0) {
+    return false;
+  }
+
+  if (pattern.isRegex()) {
+    if (scanBackwardRegex(0, from, pattern, out)) {
+      return true;
+    }
+    return scanBackwardRegex(from, size, pattern, out); // Wrap.
+  }
+
+  if (pattern.size() > size) {
     return false;
   }
   if (scanBackward(0, from, pattern, out)) {
@@ -383,16 +478,44 @@ bool Buffer::findPrev(size_t from, const SearchPattern &pattern,
   return scanBackward(from, size, pattern, out); // Wrap.
 }
 
-std::vector<size_t> Buffer::matchesInWindow(size_t start, size_t length,
-                                            const SearchPattern &pattern) const {
-  std::vector<size_t> found;
+std::vector<ByteRange> Buffer::matchesInWindow(
+    size_t start, size_t length, const SearchPattern &pattern) const {
+  std::vector<ByteRange> found;
   if (!pattern.valid() || length == 0) {
     return found;
   }
 
   std::lock_guard<std::mutex> lock(mutex_);
+  const size_t window_end = chunk_offset_ + data_.size();
+  const size_t last = start + length; // Exclusive.
+
+  if (pattern.isRegex()) {
+    // Only what is resident, and only whole matches inside it: this runs once
+    // per frame and must not read the disk. A match reaching past the window
+    // is tinted as far as the window goes, which is all that can be drawn.
+    size_t at = (start > chunk_offset_) ? start - chunk_offset_ : 0;
+    const bool window_at_start = chunk_offset_ == 0;
+    const bool window_at_eof = window_end >= file_size_;
+    while (at < data_.size()) {
+      size_t match_begin = 0, match_end = 0;
+      if (!pattern.regex->search(data_.data(), data_.size(), at,
+                                 window_at_start, window_at_eof, match_begin,
+                                 match_end)) {
+        break;
+      }
+      const size_t absolute = chunk_offset_ + match_begin;
+      if (absolute >= last) {
+        break;
+      }
+      found.push_back({absolute, chunk_offset_ + match_end});
+      // An empty match would otherwise spin here forever.
+      at = match_end > match_begin ? match_end : match_begin + 1;
+    }
+    return found;
+  }
+
   const size_t width = pattern.size();
-  if (data_.size() < width) {
+  if (width == 0 || data_.size() < width) {
     return found;
   }
 
@@ -400,15 +523,13 @@ std::vector<size_t> Buffer::matchesInWindow(size_t start, size_t length,
   const size_t first =
       (start > width - 1) ? std::max(chunk_offset_, start - (width - 1))
                           : chunk_offset_;
-  const size_t last = start + length; // Exclusive.
 
-  const size_t window_end = chunk_offset_ + data_.size();
   for (size_t pos = first; pos < last; ++pos) {
     if (pos + width > window_end) {
       break;
     }
     if (pattern.matches_at(data_.data() + (pos - chunk_offset_))) {
-      found.push_back(pos);
+      found.push_back({pos, pos + width});
     }
   }
   return found;

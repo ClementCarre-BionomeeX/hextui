@@ -119,6 +119,25 @@ SearchPattern parse_pattern(const std::string &input) {
     pattern.error = "empty pattern";
     return pattern;
   }
+
+  // `re:` and not a bare regex, because `de ad` and `[0-9a-f]+` would
+  // otherwise be ambiguous in a viewer whose first language is hex. The
+  // prefix keeps every pattern that worked before working unchanged.
+  if (trimmed.compare(0, 3, "re:") == 0) {
+    // Only the prefix is trimmed: trailing whitespace can be part of a
+    // regex, and a leading space after `re:` is the user's business.
+    const std::string source = input.substr(input.find("re:") + 3);
+    SearchPattern pattern;
+    auto compiled = std::make_shared<const Regexp>(source);
+    if (!compiled->ok()) {
+      pattern.error = compiled->error();
+      return pattern;
+    }
+    pattern.regex = std::move(compiled);
+    pattern.display = "re:" + source;
+    return pattern;
+  }
+
   if (trimmed.front() == '"') {
     return parse_text(trimmed);
   }

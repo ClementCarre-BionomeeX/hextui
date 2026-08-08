@@ -21,6 +21,7 @@ const std::vector<KeySection> &keymap() {
       {"Search",
        {
            {"/", "search for bytes or text"},
+           {"/re:<expr>", "search with a regular expression"},
            {"n N", "next / previous match"},
        }},
       // Key names here are ASCII on purpose: both renderers pad this column by
@@ -179,9 +180,23 @@ std::string manpage(const std::string &version) {
 
   out << ".SH SEARCH\n"
       << "The\n.B /\nquery line accepts hex bytes\n"
-      << "(\\fIde ad be ef\\fR), single-byte wildcards (\\fI4f ?? 4f\\fR) or\n"
-      << "quoted text (\\fI\"PNG\"\\fR). Searching covers the whole file and\n"
-      << "wraps at the ends.\n"
+      << "(\\fIde ad be ef\\fR), single-byte wildcards (\\fI4f ?? 4f\\fR),\n"
+      << "quoted text (\\fI\"PNG\"\\fR) or a regular expression prefixed with\n"
+      << "\\fBre:\\fR (\\fIre:https?://[a-z./]+\\fR). Searching covers the\n"
+      << "whole file and wraps at the ends.\n"
+      << ".PP\n"
+      << "The regular expression dialect runs over raw bytes. It has\n"
+      << "\\fB.\\fR, \\fB[...]\\fR classes, \\fB\\\\d\\fR \\fB\\\\w\\fR "
+      << "\\fB\\\\s\\fR and their negations, \\fB\\\\xNN\\fR, the repeats\n"
+      << "\\fB*\\fR \\fB+\\fR \\fB?\\fR and \\fB{m,n}\\fR (each made lazy by a\n"
+      << "trailing \\fB?\\fR), alternation with \\fB|\\fR, and grouping.\n"
+      << "\\fB^\\fR and \\fB$\\fR are the start and the end of the file: a\n"
+      << "binary has no lines. A leading \\fB(?i)\\fR folds ASCII case.\n"
+      << ".PP\n"
+      << "There are no backreferences and no lookaround. That is deliberate:\n"
+      << "without them the matcher is linear in the size of the file, so no\n"
+      << "pattern -- however badly written -- can make hextui hang on a file\n"
+      << "someone else produced. A single match is capped at 4096 bytes.\n"
       << ".SH STRUCTURE\n"
       << "For PNG, JPEG, GIF, ELF, ZIP, RIFF and BMP, hextui follows the\n"
       << "container's own lengths through the file and names the field under\n"
