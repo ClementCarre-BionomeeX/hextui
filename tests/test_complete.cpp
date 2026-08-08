@@ -204,8 +204,11 @@ TEST(the_path_verbs_are_the_ones_that_name_a_file) {
   }
   std::sort(paths.begin(), paths.end());
 
-  const std::vector<std::string> expected = {"diff", "export", "ksy",
-                                             "snapshot", "w", "write"};
+  // `verify` is in the list because `:verify sums <file>` names one, even
+  // though its first argument is a digest rather than a path.
+  const std::vector<std::string> expected = {"diff", "export",   "ksy",
+                                             "snapshot", "verify", "w",
+                                             "write"};
   CHECK_EQ(paths.size(), expected.size());
   CHECK(paths == expected);
 }

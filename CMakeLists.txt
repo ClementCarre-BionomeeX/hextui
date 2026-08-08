@@ -53,6 +53,7 @@ add_library(hextui_core STATIC
   src/complete.cpp
   src/config.cpp
   src/diff.cpp
+  src/digest_check.cpp
   src/entropy.cpp
   src/excmd.cpp
   src/export.cpp

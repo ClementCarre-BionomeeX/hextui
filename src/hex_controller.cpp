@@ -144,6 +144,13 @@ void HexController::moveToDifference(bool forward) {
 }
 
 void HexController::computeHashes() {
+  // A verdict from an earlier `:verify` is about digests that are about to be
+  // replaced. Leaving it on screen beside new numbers would be a lie -- in
+  // one direction "this file is fine", in the other "this file is not" -- so
+  // both the overlay's copy and the status bar's go.
+  model.digest_check = DigestCheck{};
+  model.status_message = "";
+
   size_t begin = 0, end = 0;
   if (model.selectionRange(begin, end)) {
     model.digests = hash_range(model.buffer.blockReader(), begin,
@@ -398,6 +405,108 @@ void HexController::writeSelection(const std::string &path) {
   model.selecting = false;
 }
 
+void HexController::verifyAgainstDigest(const std::string &argument) {
+  // Split off the first word: it may be an algorithm name, or `sums`, or the
+  // digest itself.
+  std::string first = argument;
+  std::string rest;
+  const size_t space = argument.find_first_of(" \t");
+  if (space != std::string::npos) {
+    first = argument.substr(0, space);
+    rest = argument.substr(space + 1);
+    while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t')) {
+      rest.erase(0, 1);
+    }
+  }
+
+  std::string expected;
+  std::string source;
+  DigestAlgorithm algorithm = DigestAlgorithm::Sha256;
+
+  const std::string lowered = [&first] {
+    std::string out = first;
+    for (char &c : out) {
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return out;
+  }();
+
+  if (lowered == "sums" || lowered == "sum" || lowered == "manifest") {
+    if (rest.empty()) {
+      model.status_message = "verify sums needs a manifest file";
+      return;
+    }
+    std::ifstream file(rest);
+    if (!file) {
+      model.status_message = "cannot read " + rest;
+      return;
+    }
+    std::ostringstream buffer;
+    buffer << file.rdbuf();
+
+    const std::vector<ManifestEntry> entries = parse_manifest(buffer.str());
+    if (entries.empty()) {
+      model.status_message = rest + " holds no checksum lines";
+      return;
+    }
+
+    // Match on the name hextui was given, not on the spool a pipe was
+    // written to -- the manifest lists the file, not our temporary copy.
+    const std::string subject =
+        model.display_name.empty() ? model.buffer.filename()
+                                   : model.display_name;
+    const ManifestEntry *entry = manifest_entry_for(entries, subject);
+    if (entry == nullptr) {
+      model.status_message = "no entry for " +
+                             std::filesystem::path(subject).filename().string() +
+                             " in " + rest;
+      return;
+    }
+    if (!digest_algorithm_for_length(entry->digest.size(), algorithm)) {
+      model.status_message = "unrecognised digest length in " + rest;
+      return;
+    }
+    expected = entry->digest;
+    source = std::filesystem::path(rest).filename().string();
+  } else if (parse_digest_algorithm(first, algorithm)) {
+    if (rest.empty()) {
+      model.status_message = std::string("verify ") +
+                             digest_algorithm_name(algorithm) +
+                             " needs a digest to compare against";
+      return;
+    }
+    expected = normalise_digest(rest);
+  } else {
+    // No algorithm given: the length says which it is.
+    expected = normalise_digest(argument);
+    if (expected.empty()) {
+      model.status_message = "not a digest, an algorithm or `sums <file>`";
+      return;
+    }
+    if (!digest_algorithm_for_length(expected.size(), algorithm)) {
+      model.status_message =
+          "a digest of " + std::to_string(expected.size()) +
+          " characters matches no algorithm hextui computes";
+      return;
+    }
+  }
+
+  // Always the whole file: a published digest is about the file, and
+  // silently checking a selection against it would be a trap.
+  const size_t size = model.buffer.fileSize();
+  const Digests digests = hash_range(model.buffer.blockReader(), 0, size);
+  const DigestCheck check = compare_digest(
+      algorithm, expected, digest_from(digests, algorithm), source);
+
+  // Show the digests too, so a mismatch can be read rather than retyped.
+  model.digests = digests;
+  model.digest_scope = "whole file, " + std::to_string(size) + " bytes";
+  model.overlay = Overlay::Hashes;
+  model.digest_check = check;
+
+  model.status_message = digest_check_summary(check);
+}
+
 void HexController::writeSnapshot(const std::string &path) {
   if (!frame_source_) {
     model.status_message = "nothing to export from"; // No view attached.
@@ -564,6 +673,10 @@ void HexController::runExCommand(const std::string &line) {
   }
 
   case ExKind::Verify: {
+    if (!cmd.argument.empty()) {
+      verifyAgainstDigest(cmd.argument);
+      return;
+    }
     model.runVerify();
     model.overlay = Overlay::Verify;
     model.status_message = checksum_summary(model.checksums);

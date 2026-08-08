@@ -75,6 +75,8 @@ const std::vector<KeySection> &keymap() {
            {":export <f>", "write the screen out as HTML or SVG"},
            {":hash", "digests, same as #"},
            {":verify", "check the checksums the file declares"},
+           {":verify <hex>", "check the file against a published digest"},
+           {":verify sums <f>", "check it against a SHA256SUMS manifest"},
            {":note <text>", "annotate the selection"},
            {":delnote", "remove the note under the cursor"},
            {":marks, :notes", "list the marks, jumps and notes"},
@@ -217,6 +219,29 @@ std::string manpage(const std::string &version) {
       << "the cursor. Further formats can be described in Kaitai Struct\n"
       << ".RI ( .ksy )\n"
       << "files; see FILES.\n"
+      << ".SH VERIFYING\n"
+      << "Two different questions, both spelled\n.BR :verify .\n"
+      << ".TP\n.B :verify\n"
+      << "Checks the checksums the file declares about\\fIitself\\fR -- PNG\n"
+      << "chunk CRCs, stored ZIP entries. A mismatch says where the file is\n"
+      << "damaged.\n"
+      << ".TP\n.B :verify <digest>\n"
+      << "Checks the whole file against a digest published somewhere else.\n"
+      << "The algorithm is taken from the length, so pasting is enough;\n"
+      << "\\fB:verify sha256 <digest>\\fR says it explicitly. Spaces, colons\n"
+      << "and a leading \\fBSHA256:\\fR are ignored, because that is how a\n"
+      << "digest arrives when it is copied off a page.\n"
+      << ".TP\n.B :verify sums <file>\n"
+      << "Checks it against a manifest in the format\n.BR sha256sum ,\n"
+      << ".B md5sum\n"
+      << "and\n.B sha1sum\n"
+      << "write, matching on the file's name. Two entries with the same base\n"
+      << "name match nothing rather than the wrong one.\n"
+      << ".PP\n"
+      << "A digest that is not the right length for any algorithm hextui\n"
+      << "computes is refused rather than reported as a failure: telling\n"
+      << "someone their file is wrong when they pasted half a digest would\n"
+      << "be worse than saying nothing.\n"
       << ".SH EXPORTING\n"
       << ".B :export file.html\n"
       << "writes the screen itself out, colours and all, as a standalone\n"

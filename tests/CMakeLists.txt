@@ -21,6 +21,7 @@ add_executable(hextui_tests
   test_mapping.cpp
   test_backends.cpp
   test_helppages.cpp
+  test_digest_check.cpp
   test_hash.cpp
   test_marks.cpp
   test_diff.cpp
