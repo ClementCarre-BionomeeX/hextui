@@ -875,19 +875,57 @@ Element HexView::verifyOverlay() {
 
 Element HexView::hashOverlay() {
   const Digests &d = model.digests;
+  const DigestCheck &check = model.digest_check;
+
+  // The algorithm that was checked is highlighted, so the eye lands on the
+  // line that was actually compared rather than on all four.
+  const auto row = [&check](const char *label, DigestAlgorithm algorithm,
+                            const std::string &value) {
+    const bool checked = check.ran && check.algorithm == algorithm;
+    Element line = hbox({text(std::string("  ") + label) | color(Color::Cyan),
+                         text(value)});
+    if (checked) {
+      line = line | bold |
+             color(check.matched ? Color::Green : Color::Red);
+    }
+    return line;
+  };
 
   Elements lines = {
       hbox({text("  scope   ") | color(Color::Cyan), text(model.digest_scope)}),
       hbox({text("  bytes   ") | color(Color::Cyan),
             text(std::to_string(d.bytes))}),
       text(""),
-      hbox({text("  crc32   ") | color(Color::Cyan), text(d.crc32)}),
-      hbox({text("  md5     ") | color(Color::Cyan), text(d.md5)}),
-      hbox({text("  sha1    ") | color(Color::Cyan), text(d.sha1)}),
-      hbox({text("  sha256  ") | color(Color::Cyan), text(d.sha256)}),
-      text(""),
-      text("  # or Esc to close") | dim,
+      row("crc32   ", DigestAlgorithm::Crc32, d.crc32),
+      row("md5     ", DigestAlgorithm::Md5, d.md5),
+      row("sha1    ", DigestAlgorithm::Sha1, d.sha1),
+      row("sha256  ", DigestAlgorithm::Sha256, d.sha256),
   };
+
+  if (check.ran) {
+    lines.push_back(text(""));
+    if (check.matched) {
+      lines.push_back(hbox({text("  ✓ MATCH  ") | bold | color(Color::Green),
+                            text(check.source.empty()
+                                     ? std::string("agrees with the digest given")
+                                     : "agrees with " + check.source)}));
+    } else {
+      // A mismatch gets the loudest treatment in the program, and prints the
+      // digest that was expected: the useful question after a failure is
+      // "then what file *is* this", and that needs both numbers side by side.
+      lines.push_back(hbox({text("  ✗ MISMATCH  ") | bold | inverted |
+                                color(Color::Red),
+                            text(check.source.empty()
+                                     ? std::string("")
+                                     : " against " + check.source)}));
+      lines.push_back(
+          hbox({text("  expected  ") | color(Color::Cyan),
+                text(check.expected) | color(Color::Red)}));
+    }
+  }
+
+  lines.push_back(text(""));
+  lines.push_back(text("  # or Esc to close") | dim);
 
   return window(text(" Digests ") | bold, vbox(lines)) | clear_under | center;
 }

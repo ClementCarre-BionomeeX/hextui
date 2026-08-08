@@ -96,3 +96,54 @@ jobs:
         env:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: ./build/tests/hextui_tests
+
+  fuzz:
+    name: fuzz (short)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: build-fuzz/_deps
+          key: deps-fuzz-${{ hashFiles('CMakeLists.txt') }}
+          restore-keys: deps-fuzz-
+
+      # clang has libFuzzer, so CI gets the coverage-guided version; the
+      # standalone driver is what makes the same targets runnable elsewhere.
+      - name: Configure
+        env:
+          CC: clang
+          CXX: clang++
+        run: >
+          cmake -S . -B build-fuzz
+          -DCMAKE_BUILD_TYPE=Debug
+          -DHEXTUI_BUILD_FUZZERS=ON
+          -DHEXTUI_BUILD_TESTS=OFF
+
+      - name: Build
+        run: cmake --build build-fuzz -j
+
+      # Minutes, not hours: this is a regression check that the parsers still
+      # survive their own corpus and a little mutation, not a fuzzing campaign.
+      - name: Fuzz each target briefly
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          for target in structure ksy regexp text; do
+            echo "--- $target"
+            ./build-fuzz/fuzz/fuzz_$target fuzz/corpus/$target \
+              -max_total_time=60 -print_final_stats=1
+          done
+
+      - name: Keep whatever crashed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-findings
+          path: |
+            crash-*
+            leak-*
+            timeout-*
+          if-no-files-found: ignore

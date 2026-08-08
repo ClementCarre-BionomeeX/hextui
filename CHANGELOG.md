@@ -3,6 +3,66 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-08-08
+
+Finishing the job the tool is actually for, and then making sure it cannot be
+hurt by the files it is pointed at.
+
+### Added
+
+- **`:verify <digest>` checks the file against a digest published somewhere
+  else.** hextui could already compute a SHA-256; what it could not do was
+  tell you whether it was the right one, which left the last step — the whole
+  reason for asking "is this the file it claims to be" — as a human comparing
+  sixty-four hex characters by eye.
+
+  ```
+  :verify e3b0c44298fc1c14...      the algorithm comes from the length
+  :verify sha256 e3b0c442...       said explicitly
+  :verify sums SHA256SUMS          against a manifest
+  ```
+
+  Distinct from the bare `:verify`, which checks the checksums a file declares
+  about *itself*. Pasting is enough: `SHA256: ab cd ef` and `ab:cd:ef:01` are
+  both read.
+
+  Two deliberate refusals. A digest of a length no supported algorithm
+  produces is rejected as a **mistake**, not reported as a failure — telling
+  someone their file is wrong when they pasted half a digest would be worse
+  than saying nothing. And a manifest listing two files with the same base
+  name matches neither, because picking one would be a guess.
+
+  Manifests are the format `sha256sum`, `md5sum` and `sha1sum` write, `-b`
+  markers and CRLF included. The expectations in the tests come from those
+  tools rather than from hextui.
+
+- **A fuzzing harness**, in `fuzz/`. Four targets covering everything that
+  consumes untrusted bytes: the seven format parsers, the Kaitai interpreter,
+  the regex engine, and the text formats read back from disk — YAML, the
+  config file, the notes sidecar, checksum manifests, pasted digests and the
+  `:` command line.
+
+  With clang they are libFuzzer binaries. With any other compiler the same
+  targets link a corpus-and-mutate driver, so they still build and still run.
+  That fallback is not a nicety: a harness that only runs where clang is
+  installed is a harness that mostly does not run, and this project has been
+  bitten by exactly that shape of thing — the CI matrix that had never
+  executed until 1.1.1, by which point every release since 0.5.0 had been
+  quietly GCC-only.
+
+  Beyond crashes and sanitizer reports, the targets assert the two invariants
+  the rest of hextui leans on: no field may describe bytes the file does not
+  have, and no regex match may exceed the cap the whole-file search overlaps
+  its blocks by.
+
+  720,000 iterations across four targets and three seeds, under ASan and
+  UBSan: nothing. The harness itself was then checked by deliberately removing
+  the length clamp in `structure.cpp` and confirming it died — a fuzzer that
+  never fails may not be doing anything.
+
+- CI runs each target for a minute on every push, and keeps any crashing input
+  as an artifact.
+
 ## [1.2.0] - 2026-08-08
 
 Eight things, and the theme running through them is that hextui had grown a

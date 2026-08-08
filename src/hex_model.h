@@ -3,6 +3,7 @@
 #include "buffer.h"
 #include "config.h"
 #include "diff.h"
+#include "digest_check.h"
 #include "export.h"
 #include "hash.h"
 #include "helppages.h"
@@ -156,6 +157,10 @@ struct HexModel {
   bool show_hashes = false;
   Digests digests;
   std::string digest_scope;
+
+  // The result of the last `:verify <digest>`, shown in the same overlay.
+  // `ran` false means there has not been one.
+  DigestCheck digest_check;
 
   // Read once at startup. Held so the view can reach the theme and so the
   // warnings can be shown after the screen exists.

@@ -160,6 +160,21 @@ Completion complete_command(const std::string &line, size_t caret) {
         break;
       }
     }
+    // `:verify` takes a digest first and a file only after `sums`, so it is
+    // the one verb where the position matters. Offering the filesystem where
+    // a digest belongs would be noise rather than help.
+    if (verb == "verify") {
+      const std::string before = line.substr(0, result.begin);
+      const size_t last = before.find_last_not_of(" \t");
+      const std::string previous =
+          last == std::string::npos
+              ? ""
+              : before.substr(before.find_last_of(" \t", last) + 1,
+                              std::string::npos);
+      takes_path = previous.compare(0, 4, "sums") == 0 ||
+                   previous.compare(0, 8, "manifest") == 0;
+    }
+
     if (takes_path) {
       result.matches = complete_path(partial);
     }

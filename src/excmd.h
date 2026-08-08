@@ -17,6 +17,10 @@
 //   :export s.html  write the screen itself out, as HTML or SVG
 //   :diff other.bin  compare against a second file
 //   :hash         digests of the selection, or of the whole file
+//   :verify                      the checksums the file declares about itself
+//   :verify <hex>                check the file against a published digest
+//   :verify sha256 <hex>         the same, saying which algorithm
+//   :verify sums SHA256SUMS      check it against a manifest
 //   :marks        list the marks
 //   :h            open the key map
 //   :q            quit

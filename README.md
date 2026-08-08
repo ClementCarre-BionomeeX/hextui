@@ -177,6 +177,8 @@ A single match is capped at 4096 bytes.
 | `:diff other.bin` | Compare against another file; bare `:diff` closes it |
 | `:hash` | Digests of the selection, or of the whole file |
 | `:verify` | Check the checksums the file declares about itself |
+| `:verify <digest>` | Check the file against a digest published elsewhere |
+| `:verify sums SHA256SUMS` | Check it against a manifest |
 | `:note <text>` | Annotate the selection |
 | `:delnote` | Remove the note under the cursor |
 | `:marks`, `:notes` | List the marks, the jump list and the notes |
@@ -280,6 +282,36 @@ with the value it should have held.
 A mismatch localises the damage — it names the chunk whose bytes no longer
 agree with its own CRC. A deflated ZIP entry is skipped rather than reported as
 passing, because checking it would mean inflating it first.
+
+### Against a digest published elsewhere
+
+The question above is "is this file internally consistent". The other question
+— "is this the file they released" — needs a number from somewhere else:
+
+```
+:verify e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+:verify sha256 e3b0c442…          # the same, said explicitly
+:verify sums SHA256SUMS           # against a manifest
+```
+
+The algorithm is taken from the digest's length, so pasting is enough — CRC-32,
+MD5, SHA-1 and SHA-256 are all unambiguous at 8, 32, 40 and 64 characters.
+Spaces, colons and a leading `SHA256:` are ignored, because that is how a digest
+arrives when it is copied off a release page.
+
+A **MATCH** or **MISMATCH** appears in the status bar and in the digest overlay,
+with the checked algorithm highlighted and the expected value beside yours — the
+question after a failure is usually "then what *is* this file", and that needs
+both numbers.
+
+Two deliberate refusals. A digest that is not the length of any algorithm hextui
+computes is rejected as a mistake rather than reported as a failure: telling
+someone their file is wrong when they pasted half a digest would be worse than
+saying nothing. And a manifest listing two files with the same base name matches
+neither, because picking one would be a guess.
+
+`:verify sums` reads the format `sha256sum`, `md5sum` and `sha1sum` write,
+including `-b` binary markers and CRLF line endings.
 
 ## Notes
 
@@ -405,6 +437,23 @@ ctest --test-dir build --output-on-failure
 ```
 
 Pass `-DHEXTUI_BUILD_TESTS=OFF` to skip building them.
+
+### Fuzzing
+
+hextui is meant to be pointed at files somebody else produced, so the parsers
+are fuzzed: the seven format parsers, the Kaitai interpreter, the YAML reader,
+the regex engine, and the small text formats read back from disk.
+
+```sh
+cmake -S . -B build-fuzz -DCMAKE_BUILD_TYPE=Debug -DHEXTUI_BUILD_FUZZERS=ON
+cmake --build build-fuzz -j
+./build-fuzz/fuzz/fuzz_structure fuzz/corpus/structure -runs=100000
+```
+
+With clang these are libFuzzer binaries; with any other compiler they link a
+corpus-and-mutate driver so they still run. Both build with ASan and UBSan.
+See [fuzz/README.md](fuzz/README.md), including how the harness was checked
+against a deliberately broken parser.
 
 ## Changelog
 

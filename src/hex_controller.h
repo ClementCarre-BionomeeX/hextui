@@ -27,6 +27,10 @@ private:
   // Tab at the `:` prompt.
   void completeCommand();
 
+  // `:verify <digest>` and `:verify sums <file>`: the file against a claim
+  // made somewhere else, rather than against itself.
+  void verifyAgainstDigest(const std::string &argument);
+
   // Runs the active pattern `repeat` times from the cursor, reporting misses
   // through the model's status message.
   void runSearch(bool forward, size_t repeat);

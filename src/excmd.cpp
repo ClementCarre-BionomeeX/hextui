@@ -155,6 +155,10 @@ ExCommand parse_ex(const std::string &input) {
   if (verb == "verify") {
     ExCommand cmd;
     cmd.kind = ExKind::Verify;
+    // Empty means the checksums the file declares about itself. Anything
+    // else is a digest, or `sums <file>`, to check it against a claim made
+    // somewhere else.
+    cmd.argument = rest;
     return cmd;
   }
 
@@ -212,7 +216,7 @@ const std::vector<ExVerb> &ex_verbs() {
       {"help", false},   {"ksy", true},      {"marks", false},
       {"note", false},   {"notes", false},   {"q", false},
       {"quit", false},   {"set", false},     {"snapshot", true},
-      {"sum", false},    {"verify", false},  {"w", true},
+      {"sum", false},    {"verify", true},   {"w", true},
       {"write", true},   {"y", false},       {"yank", false},
   };
   return verbs;

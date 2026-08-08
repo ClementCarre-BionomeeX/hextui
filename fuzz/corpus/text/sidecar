@@ -1,0 +1,8 @@
+# hextui notes
+# for /tmp/a.bin
+mark a 7
+mark z 0
+note 0 7 PNG signature
+note 16 19 width, big-endian
+search de ad be ef
+search "PNG"
