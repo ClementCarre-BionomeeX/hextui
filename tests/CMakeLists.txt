@@ -17,6 +17,7 @@ add_executable(hextui_tests
   test_regexp.cpp
   test_config.cpp
   test_snapshot.cpp
+  test_picture.cpp
   test_hash.cpp
   test_marks.cpp
   test_diff.cpp

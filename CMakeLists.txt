@@ -68,6 +68,7 @@ add_library(hextui_core STATIC
   src/magic.cpp
   src/marks.cpp
   src/minimap.cpp
+  src/picture.cpp
   src/regexp.cpp
   src/search.cpp
   src/sidecar.cpp

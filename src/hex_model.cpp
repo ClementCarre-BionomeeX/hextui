@@ -1,5 +1,7 @@
 #include "hex_model.h"
 #include "magic.h"
+#include "snapshot.h"
+#include "theme.h"
 
 #include <algorithm>
 #include <bit>
@@ -194,6 +196,37 @@ void HexModel::refreshMinimap(size_t rows) {
   minimap_rows = rows;
   minimap_file_size = size;
   minimap = build_minimap(buffer.blockReader(), size, rows);
+}
+
+void HexModel::refreshPicture(size_t side) {
+  const size_t size = buffer.fileSize();
+  if (side == picture_side && size == picture_file_size && !picture.empty()) {
+    return;
+  }
+  picture_side = side;
+  picture_file_size = size;
+
+  // The picture draws in the same five byte classes the hex pane does, so
+  // that a colour means the same thing in both. Resolved from the theme here
+  // rather than in picture.cpp, which has no business knowing about FTXUI.
+  const auto rgb = [this](const std::string &name, ftxui::Color fallback) {
+    PictureColours::Rgb out;
+    const ftxui::Color colour = colour_or(name, fallback);
+    if (!colour_to_rgb(colour, /*background=*/false, out.red, out.green,
+                       out.blue)) {
+      out = {0x80, 0x80, 0x80};
+    }
+    return out;
+  };
+
+  PictureColours colours;
+  colours.zero = rgb(config.theme.zero, ftxui::Color::GrayDark);
+  colours.whitespace = rgb(config.theme.whitespace, ftxui::Color::Green);
+  colours.printable = rgb(config.theme.printable, ftxui::Color::Cyan);
+  colours.control = rgb(config.theme.control, ftxui::Color::Magenta);
+  colours.high = rgb(config.theme.high, ftxui::Color::Yellow);
+
+  picture = build_picture(buffer.blockReader(), size, side, colours);
 }
 
 bool HexModel::selectionRange(size_t &begin, size_t &end) const {

@@ -319,6 +319,85 @@ Element HexView::diffRow(size_t index) {
          color(same ? Color::Green : Color::Red);
 }
 
+// The whole file, drawn along a Hilbert curve in half-block characters.
+//
+// A half block is two picture rows in one terminal row: the glyph's upper
+// half takes the foreground colour and its lower half the background, which
+// doubles the vertical resolution for free and makes the cells square-ish
+// rather than twice as tall as they are wide.
+Element HexView::picturePane() {
+  const int width = picture_box_.x_max - picture_box_.x_min + 1;
+  const int height = picture_box_.y_max - picture_box_.y_min + 1;
+
+  // Two rows of picture per row of text, less the border and the caption.
+  const int usable_rows = height - 4;
+  const size_t limit =
+      (width <= 2 || usable_rows <= 1)
+          ? 0
+          : std::min(static_cast<size_t>(width - 2),
+                     static_cast<size_t>(usable_rows) * 2);
+  const size_t side = picture_side_for(limit);
+
+  if (side == 0) {
+    // The box is reflected from the previous frame; on the very first one
+    // there is no size yet. Asking for another settles it, exactly as the
+    // viewport does.
+    model.screen.PostEvent(Event::Custom);
+    return window(text(" Picture ") | bold, text(" measuring…") | dim);
+  }
+
+  model.refreshPicture(side);
+  const Picture &picture = model.picture;
+  if (picture.empty()) {
+    return window(text(" Picture ") | bold, text(" (empty file)") | dim);
+  }
+
+  size_t cursor_x = 0, cursor_y = 0;
+  const bool have_cursor = picture_cell_for(
+      picture, model.buffer.getAbsoluteCursor(), cursor_x, cursor_y);
+
+  Elements rows;
+  for (size_t y = 0; y + 1 < picture.side; y += 2) {
+    Elements cells;
+    for (size_t x = 0; x < picture.side; ++x) {
+      const PictureCell &top = picture.at(x, y);
+      const PictureCell &bottom = picture.at(x, y + 1);
+
+      Color top_colour = top.blank()
+                             ? Color::Default
+                             : Color::RGB(top.red, top.green, top.blue);
+      Color bottom_colour =
+          bottom.blank() ? Color::Default
+                         : Color::RGB(bottom.red, bottom.green, bottom.blue);
+
+      // Where the cursor is matters more than what colour that cell was.
+      // Explicit RGB rather than Color::White: every other cell in the grid
+      // is truecolor, and a palette entry here would be whatever the terminal
+      // theme happens to call white, which may be one of the byte classes.
+      if (have_cursor && cursor_x == x) {
+        if (cursor_y == y) {
+          top_colour = Color::RGB(255, 255, 255);
+        } else if (cursor_y == y + 1) {
+          bottom_colour = Color::RGB(255, 255, 255);
+        }
+      }
+
+      cells.push_back(text("▀") | color(top_colour) | bgcolor(bottom_colour));
+    }
+    rows.push_back(hbox(std::move(cells)));
+  }
+
+  std::ostringstream caption;
+  caption << " " << picture.side << "x" << picture.side << ", "
+          << picture.bytes_per_cell << " bytes a cell";
+
+  rows.push_back(text(""));
+  rows.push_back(text(caption.str()) | dim);
+  rows.push_back(text(" ▀ cursor in white · colours as the dump") | dim);
+
+  return window(text(" Picture ") | bold, vbox(std::move(rows)));
+}
+
 Element HexView::formatStructure(size_t index) {
   if (model.structure.empty()) {
     return window(text("Structure:") | bold,
@@ -932,9 +1011,18 @@ Element HexView::render() {
   title.push_back(filler());
 
   const size_t cursor = model.buffer.getAbsoluteCursor();
-  Element side = (model.side_pane == SidePane::Structure)
-                     ? formatStructure(cursor)
-                     : formatInspector(cursor);
+  Element side;
+  switch (model.side_pane) {
+  case SidePane::Structure:
+    side = formatStructure(cursor);
+    break;
+  case SidePane::Picture:
+    side = picturePane();
+    break;
+  case SidePane::Inspector:
+    side = formatInspector(cursor);
+    break;
+  }
 
   Element main = vbox(Elements{
       // Top info bar with the file name and what we think it is.
@@ -946,7 +1034,8 @@ Element HexView::render() {
               size(WIDTH, EQUAL, static_cast<int>(viewerwidth)) |
               reflect(model.content_box_),
           separator(),
-          side | size(WIDTH, GREATER_THAN, 40) | flex,
+          side | size(WIDTH, GREATER_THAN, 40) | flex |
+              reflect(picture_box_),
       }) | flex,
 
       statusLine(),

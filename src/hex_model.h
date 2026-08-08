@@ -11,6 +11,7 @@
 #include "lineedit.h"
 #include "marks.h"
 #include "minimap.h"
+#include "picture.h"
 #include "search.h"
 #include "sidecar.h"
 #include "structure.h"
@@ -27,7 +28,7 @@ enum class InputMode { Normal, Search, Command };
 
 // What the right-hand pane is showing. They compete for the same space, and
 // showing one at a time beats splitting it three ways on an 80-column screen.
-enum class SidePane { Inspector, Structure };
+enum class SidePane { Inspector, Structure, Picture };
 
 // Modal overlays. Only one can be up at a time, which is why this is one field
 // rather than a bool apiece.
@@ -135,6 +136,12 @@ struct HexModel {
   size_t minimap_rows = 0;
   size_t minimap_file_size = 0;
 
+  // The whole file as one picture, rebuilt only when the pane size or the
+  // file size changes: it walks the file, so it is not free.
+  Picture picture;
+  size_t picture_side = 0;
+  size_t picture_file_size = 0;
+
   // The hash overlay, computed on demand rather than per frame.
   bool show_hashes = false;
   Digests digests;
@@ -199,4 +206,8 @@ struct HexModel {
   // Rebuilds the minimap if the height or the file size has moved since it was
   // last built. Cheap to call every frame; expensive only when it acts.
   void refreshMinimap(size_t rows);
+
+  // The same, for the picture: rebuilt only when the side or the file size
+  // changes. `side` is what the pane can fit, already a power of two.
+  void refreshPicture(size_t side);
 };

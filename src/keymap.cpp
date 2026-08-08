@@ -46,6 +46,7 @@ const std::vector<KeySection> &keymap() {
       {"Structure",
        {
            {"s", "structure pane instead of the inspector"},
+           {"P", "the whole file as one picture"},
            {"f F, ) (, ] [", "next / previous field boundary"},
            {":ksy <file>", "apply a Kaitai Struct schema"},
        }},

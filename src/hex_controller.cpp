@@ -1074,10 +1074,18 @@ bool HexController::processEvent(ftxui::Event const &event) {
 
   // Structure.
   if (event == Event::Character('s')) {
-    model.side_pane = (model.side_pane == SidePane::Inspector)
-                          ? SidePane::Structure
-                          : SidePane::Inspector;
+    model.side_pane = (model.side_pane == SidePane::Structure)
+                          ? SidePane::Inspector
+                          : SidePane::Structure;
     model.last_command = "s";
+    updated = true;
+  }
+  // The whole file as one picture, in the same pane.
+  if (event == Event::Character('P')) {
+    model.side_pane = (model.side_pane == SidePane::Picture)
+                          ? SidePane::Inspector
+                          : SidePane::Picture;
+    model.last_command = "P";
     updated = true;
   }
   // Three spellings of the same two motions. `[` and `]` are the vim-shaped
